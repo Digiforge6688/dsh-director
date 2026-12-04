@@ -16,6 +16,9 @@
       var busy = useState(false);
       var error = useState('');
       var notice = useState('');
+      // 右栏不再有知识库 tab：知识库与本页同属「账号设置」，直接在这一页展开，
+      // 不注册第 4 个 tab，也不把入口留成一个点了没反应的按钮。
+      var showKb = useState(false);
 
       var load = function () {
         void call(AUTH + '/status').then(function (res) { if (res.ok) auth[1](res.json); });
@@ -85,6 +88,9 @@
       var connected = auth[0] ? auth[0].connected === true : null;
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
         h('h3', { style: S.title }, t('settings.title')),
+        // 说清"这个页面还有另一个入口"：用户是按 DSH导演 找的，导航名在设置里叫 DSH导演，
+        // 而右栏这一份是从面板顶部进来的。两处是同一页，不是两套设置。
+        h('div', { style: { fontSize: 11.5, color: C.muted } }, t('settings.entryHint')),
         error[0] ? h(ErrLine, null, error[0]) : null,
         notice[0] ? h('div', { style: { color: C.pass, fontSize: 12 } }, notice[0]) : null,
         h(Card, { title: t('settings.connection'), badge: h(GateBadge, { status: connected === true ? 'pass' : connected === false ? 'warn' : 'unchecked', label: connected === true ? t('connected') : connected === false ? t('notConnected') : t('gate.unchecked') }) },
@@ -131,7 +137,8 @@
         h(Card, { title: t('settings.knowledge') },
           h('div', { style: S.col },
             h('div', { style: { fontSize: 11.5, color: C.muted } }, t('settings.knowledgeHint')),
-            h('div', null, h(Btn, { onClick: function () { openRightTab('zipx-knowledge', {}); } }, t('kb.title'))))),
+            h('div', null, h(Btn, { onClick: function () { showKb[1](!showKb[0]); } }, showKb[0] ? t('close') : t('kb.title'))),
+            showKb[0] ? h('div', { style: { marginTop: 8, maxHeight: 520, overflowY: 'auto', border: '1px solid ' + C.border, borderRadius: 8 } }, h(KnowledgeTab, { t: t })) : null)),
         h(Card, { title: t('settings.budget') },
           h('div', { style: S.col },
             h(Field, { label: t('settings.budgetPerStep'), type: 'number', value: String((budget[0] && budget[0].per_step) || 0), onChange: function (v) { budget[1](Object.assign({}, budget[0] || {}, { per_step: Number(v) || 0 })); } }),
@@ -146,4 +153,14 @@
             h('div', { style: { display: 'flex', gap: 6 } },
               h(Btn, { icon: h(RefreshIcon, null), onClick: load }, t('settings.doctor')),
               props.close ? h(Btn, { ghost: true, onClick: props.close }, t('close')) : null))));
+    }
+
+    /**
+     * 右栏「连接设置」tab（2026-11-23）。与 DSH 全局设置里的那一份是**同一个组件**
+     * （SettingsSection），因此只有一套配对流程、一处端点；这里只换挂载点，
+     * 让面板自己就能配对/看账号/看余额，不必先离开面板去找全局设置。
+     */
+    function SettingsTab(props) {
+      var t = props.t;
+      return h('div', { style: S.body }, h(SettingsSection, { t: t }));
     }

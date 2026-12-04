@@ -11,6 +11,7 @@
 import { readFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { CORE_TOOLS, EXPECTED_CORE_TOOLS, EXPECTED_TOOLS } from './tool-count.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const libPath = join(root, 'lib', 'index.js')
@@ -41,13 +42,19 @@ const ctx = {
 
 await lib.apply(ctx, { baseUrl: 'http://127.0.0.1:8000', token: 'test-token', language: 'zh' })
 
-check(tools.length === 43, '工具数应为 43，实际 ' + tools.length)
+check(tools.length === EXPECTED_CORE_TOOLS, '默认 core 工具数应为 ' + EXPECTED_CORE_TOOLS + '，实际 ' + tools.length)
+check(CORE_TOOLS.every(n => tools.some(t => t.name === n)), 'core 工具缺项：' + CORE_TOOLS.filter(n => !tools.some(t => t.name === n)).join(','))
+check(EXPECTED_TOOLS === 57, 'full 工具面应为 57，实际 ' + EXPECTED_TOOLS)
 check(provider !== null, 'apply() 没有注册技能 provider（SKILL.md 仍只是随包躺着）')
 
 if (provider) {
   const listed = await provider.list()
-  check(listed.length === 1 && listed[0].name === 'zipx-creator', 'provider.list() 应给出 zipx-creator，实际 ' + JSON.stringify(listed.map(s => s.name)))
-  const entry = listed[0]
+  const names = listed.map(s => s.name)
+  check(listed.length >= 1 && names.includes('zipx-creator'), 'provider.list() 应至少给出 zipx-creator，实际 ' + JSON.stringify(names))
+  for (const role of ['zipx-showrunner', 'zipx-story-writer', 'zipx-screenwriter', 'zipx-storyboard-artist', 'zipx-continuity', 'zipx-critic']) {
+    check(names.includes(role), '缺少角色技能 ' + role)
+  }
+  const entry = listed.find(s => s.name === 'zipx-creator')
   check(entry.description && entry.description.length > 10, '技能 description 太短或缺失')
   check(entry.invocation?.modelInvocable === true && entry.invocation?.userInvocable === true, '技能应对模型与用户都可调起')
   check(typeof entry.rank === 'number', '技能缺少 rank（同名去重会退化成注册顺序）')
@@ -69,4 +76,4 @@ if (failures.length > 0) {
   for (const message of failures) console.log('FAIL  ' + message)
   process.exit(1)
 }
-console.log('[zipx] skill surface ok: zipx-creator registered (43 tools alongside)')
+console.log('[zipx] skill surface ok: 7 skills (creator + 6 roles) registered (' + EXPECTED_CORE_TOOLS + ' core tools; full=' + EXPECTED_TOOLS + ')')

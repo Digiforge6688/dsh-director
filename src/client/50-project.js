@@ -40,9 +40,12 @@
       var current = state && state.current ? state.current : {};
       var gate = state && state.gates ? state.gates.overall : 'unchecked';
       if (!store.projectId) {
+        // 绑定行在另一个账号名下：标签必须说"在另一个账号下"，不能再说"未绑定"。
         return h('button', {
-          type: 'button', style: S.btn, title: t('chip.switch'), onClick: openLibrary,
-        }, h(ZipxIcon, { size: 13 }), h('span', null, t('chip.unbound')));
+          type: 'button', style: S.btn,
+          title: store.otherAccount ? t('workbench.otherAccountTitle') : t('chip.switch'),
+          onClick: openLibrary,
+        }, h(ZipxIcon, { size: 13 }), h('span', null, store.otherAccount ? t('chip.otherAccount') : t('chip.unbound')));
       }
       var title = (project && project.title) || shortId(store.projectId);
       return h('button', {
@@ -144,6 +147,10 @@
           director_archetype: archetype[0] || undefined,
           aspect_ratio: aspect[0],
           creator_mode: creatorMode[0],
+          // P0-1：向导里已经问了「单支/多集」——必须真的传给后端，否则 60 秒短片
+          // 仍按 narrative_form 默认 serial 编译（2026-11-19 真机根因）。
+          form: series ? 'series' : 'film',
+          structure: series ? 'series' : 'single',
           auto_start: false,
         };
         if (series) body.story_requirements = { chapter_count: Math.max(1, Number(episodes[0]) || 1), words_per_chapter: 1200 };
@@ -725,7 +732,13 @@
             var id = String(s.id || s.step || '');
             var label = s.label || s.label_zh || id;
             var on = id === step;
-            return h('button', { key: id + idx, type: 'button', style: Object.assign({}, S.item, on ? S.itemOn : null), onClick: function () { selected[1](id); } },
+            // 点一步 = 真的打开它（2026-11-23，业主「点击进去每个工作流都没有看到产物」）：
+            // 之前只把 selected 换了一下，右侧栏不出任何东西。现在直接把工作台开在这一步上，
+            // 正文/门禁/媒体都写在同一处（工作台自己会判断"这一步的产物在不在子项目里"）。
+            return h('button', { key: id + idx, type: 'button', style: Object.assign({}, S.item, on ? S.itemOn : null), onClick: function () {
+              selected[1](id);
+              openRightTab('zipx-workbench', { projectId: projectId, step: id });
+            } },
               h('span', { style: Object.assign({}, S.mono, { color: C.muted, width: 22 }) }, String(idx + 1)),
               h('span', { style: { flex: '1 1 auto' } }, label),
               s.status ? h('span', { style: { color: gateColor(s.status), fontSize: 11 } }, String(s.status)) : null,
@@ -735,7 +748,7 @@
           h('div', { style: { fontSize: 12, fontWeight: 600, marginBottom: 4 } }, t('detail.artifacts')),
           artifacts[0]
             ? (media.length
-              ? h(MediaGrid, { items: media, onOpen: function (m) { openRightTab('zipx-artifact', { projectId: projectId, step: m.step, path: m.path, url: m.url, kind: m.kind }); } })
+              ? h(MediaGrid, { items: media, onOpen: function (m) { openRightTab('zipx-assets', { projectId: projectId, step: m.step, path: m.path, url: m.url, kind: m.kind }); } })
               : h(Empty, null, t('detail.empty')))
             : h(Empty, null, t('loading')),
           h('div', { style: S.sep }),
@@ -749,8 +762,7 @@
             : h(Empty, null, t('detail.noHistory')),
           h('div', { style: { display: 'flex', gap: 6, marginTop: 10, flexWrap: 'wrap' } },
             h(Btn, { primary: true, onClick: function () { closeLibrary(); } }, t('detail.continue')),
-            h(Btn, { onClick: function () { openRightTab('zipx-assets', { projectId: projectId }); } }, t('detail.export')),
-            h(Btn, { onClick: function () { openRightTab('zipx-knowledge', {}); } }, t('detail.knowledge')))));
+            h(Btn, { onClick: function () { openRightTab('zipx-assets', { projectId: projectId }); } }, t('detail.export')))));
     }
 
     function ProjectLibrary(props) {
@@ -762,6 +774,8 @@
       var status = useState(null);
       var detail = useState(null);
       var query = useState(PROJECTS.q || '');
+      // 右栏打不开时的实话（宁可说"打不开"，也不做一个点了没反应的按钮）。
+      var settingsHint = useState('');
       useEffect(function () {
         RUNTIME.pendingCreate = null;
         void refreshProjects();
@@ -811,10 +825,16 @@
           h('h2', { style: S.title }, t('projects.title')),
           h('span', { style: S.sub }, connected === false ? t('notConnected') : connected === true ? t('connected') : ''),
           h('span', { style: S.spacer }),
+          // 右栏只剩 3 个 tab，连接设置回到 DSH 全局设置；这里说清门在哪，不假装能打开。
+          h(Btn, {
+            title: t('settings.openHint'),
+            onClick: function () { settingsHint[1](t('settings.entryHint')); },
+          }, t('settings.open')),
           store.projectId ? h(Btn, { title: t('projects.unbindHint'), onClick: unbindCurrent }, t('projects.unbind')) : null,
           h(Btn, { icon: h(RefreshIcon, null), onClick: function () { void refreshProjects(); void loadSession(sid, true); } }, t('refresh')),
           h(Btn, { primary: true, onClick: function () { creating[1](!creating[0]); } }, t('projects.new'))),
         h('div', { style: S.body },
+          settingsHint[0] ? h('div', { style: { fontSize: 11.5, color: C.warn, marginBottom: 6 } }, settingsHint[0]) : null,
           creating[0] ? h(CreateWizard, {
             t: t, initialMode: createMode[0],
             onCancel: function () { creating[1](false); },

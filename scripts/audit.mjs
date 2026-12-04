@@ -8,22 +8,23 @@
  * 用法：node scripts/audit.mjs [--project <id>]
  *   环境：ZIPX_BACKEND（默认 http://localhost:8000）、ZIPX_TOKEN / ~/.zipx/dialogue-token.json
  */
-import { readFileSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { credentialHint, resolveToken, tokenSource } from './credential.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const BACKEND = process.env.ZIPX_BACKEND || 'http://localhost:8000'
 const argProject = (process.argv.indexOf('--project') > 0) ? process.argv[process.argv.indexOf('--project') + 1] : ''
 const PROJECT = argProject || process.env.ZIPX_PROJECT_ID || '9c43e373-9ce6-4d72-b797-23b941541a7f'
 
-function token() {
-  if (process.env.ZIPX_TOKEN) return process.env.ZIPX_TOKEN
-  const file = process.env.ZIPX_TOKEN_FILE || join(homedir(), '.zipx', 'dialogue-token.json')
-  return String(JSON.parse(readFileSync(file, 'utf8')).token || '')
+// 2026-11-25：凭证解析收口到 scripts/credential.mjs（与 Host 同一条链）。
+const TOKEN = resolveToken()
+if (!TOKEN) {
+  console.error('[zipx] ' + credentialHint())
+  process.exit(2)
 }
-const auth = { Authorization: 'Bearer ' + token() }
+console.log('[zipx] credential source: ' + tokenSource())
+const auth = { Authorization: 'Bearer ' + TOKEN }
 let fail = 0
 let skip = 0
 function ok(name, cond, detail) {

@@ -67,7 +67,23 @@ if (existsSync(marketFile)) {
   const market = JSON.parse(readFileSync(marketFile, 'utf8'))
   const entry = market?.plugins?.[0]
   expect(market?.format === 1 && entry?.name === pkg.name, 'market/index.json is format 1 for ' + pkg.name)
-  expect(entry?.version === undefined && entry?.versions?.some(v => v.version === pkg.version), 'market/index.json lists version ' + pkg.version)
+  // 2026-11-25：索引登记的是**已发布**版本；本地构建不发布时索引必然落后，这是既定口径
+  // （提交 376b99ed「keep market index on published version」）。要防的是反过来的错误：
+  // 索引比本地包更新 ⇒ 生成器会去拉一个这个包根本没发布过的版本。
+  const listed = (entry?.versions || []).map(v => String(v?.version || '')).filter(Boolean)
+  const cmpVer = (a, b) => {
+    const pa = String(a).split('.').map(n => Number(n) || 0)
+    const pb = String(b).split('.').map(n => Number(n) || 0)
+    for (let i = 0; i < 3; i++) { if (pa[i] !== pb[i]) return pa[i] - pb[i] }
+    return 0
+  }
+  const newest = listed.slice().sort(cmpVer).pop() || ''
+  expect(entry?.version === undefined, 'market/index.json keeps versions[] (no single version field)')
+  expect(!!newest && cmpVer(newest, pkg.version) <= 0,
+    'market/index.json lists a version not newer than the package (' + newest + ' <= ' + pkg.version + ')')
+  if (newest && newest !== String(pkg.version)) {
+    ok.push('local build ' + pkg.version + ' is unpublished; index stays on ' + newest)
+  }
   expect(entry?.title?.zh === localeMeta.zh?.title && entry?.title?.en === localeMeta.en?.title, 'market title matches locale meta')
   expect(String(entry?.description?.zh || '').includes('精品影视'), 'market description covers 精品影视')
 } else {

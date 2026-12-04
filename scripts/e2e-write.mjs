@@ -9,20 +9,21 @@
  * 用法：node scripts/e2e-write.mjs [--keep]
  *   环境：ZIPX_BACKEND（默认 http://localhost:8000）、ZIPX_TOKEN / ~/.zipx/dialogue-token.json
  */
-import { readFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { credentialHint, resolveToken, tokenSource } from './credential.mjs'
 
 const BACKEND = process.env.ZIPX_BACKEND || 'http://localhost:8000'
 const KEEP = process.argv.includes('--keep')
 
-function token() {
-  if (process.env.ZIPX_TOKEN) return process.env.ZIPX_TOKEN
-  const file = process.env.ZIPX_TOKEN_FILE || join(homedir(), '.zipx', 'dialogue-token.json')
-  return String(JSON.parse(readFileSync(file, 'utf8')).token || '')
+// 2026-11-25：凭证解析收口到 scripts/credential.mjs（与 Host 同一条链）。
+// 原来这里只读 ~/.zipx/dialogue-token.json，文件被迁移后直接 ENOENT，看不出是环境问题。
+const TOKEN = resolveToken()
+if (!TOKEN) {
+  console.error('[zipx] ' + credentialHint())
+  process.exit(2)
 }
+console.log('[zipx] credential source: ' + tokenSource())
 
-const auth = { Authorization: 'Bearer ' + token(), 'Content-Type': 'application/json' }
+const auth = { Authorization: 'Bearer ' + TOKEN, 'Content-Type': 'application/json' }
 let failures = 0
 function check(name, condition, detail) {
   if (condition) console.log('PASS  ' + name)
@@ -42,6 +43,13 @@ try {
   const created = await call('POST', '/api/v3/director/projects', {
     title: 'DSH E2E 临时项目（自动删除）', genre: '悬疑', workflow_type: 'idea2video',
   })
+  // 2026-11-25 真机：免费档账号有"最多同时拥有 2 个项目"的硬上限（本机已有 15 个），
+  // 建临时项目返回 403。这是**账号配额**，不是写路径坏了 ⇒ 明确 SKIP（exit 3），
+  // 不冒充通过、也不记成两项失败。
+  if (created.status === 403 && /最多同时拥有|项目数|quota/i.test(String(created.text || ''))) {
+    console.log('SKIP  写路径 E2E：账号项目数已达上限，建不出临时项目 :: ' + String(created.text).slice(0, 160))
+    process.exit(3)
+  }
   projectId = String(created.json?.project_id || created.json?.project?.id || '')
   check('建项目（不自动开工）', created.status === 200 && projectId && created.json?.auto_started === false, created.status + ' ' + created.text.slice(0, 120))
   if (!projectId) throw new Error('没有 project_id，后续步骤无法进行')

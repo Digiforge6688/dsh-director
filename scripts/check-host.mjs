@@ -13,6 +13,7 @@ import { createServer } from 'node:http'
 import { registerHooks } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { EXPECTED_TOOLS } from './tool-count.mjs'
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -168,6 +169,7 @@ const pre = []
 const resultHooks = []
 const routes = []
 const tools = new Map()
+const presets = []
 const credentials = {
   records: new Map(),
   async readRecord(key) { return this.records.get(key) },
@@ -184,6 +186,7 @@ const ctx = {
     if (deps.includes('skills')) scope.skills = { registerProvider() {} }
     if (deps.includes('systemPrompt')) scope.systemPrompt = { section() {} }
     if (deps.includes('credentials')) scope.credentials = credentials
+    if (deps.includes('agentPresets')) scope.agentPresets = { register(definition) { presets.push(definition); return { dispose() {} } } }
     if (deps.includes('sidebarRightTabs')) scope.sidebarRightTabs = { register() { return { dispose() {} } } }
     cb(scope)
   },
@@ -201,8 +204,10 @@ const ctx = {
   logger: { info() {}, warn() {} },
 }
 
-await lib.apply(ctx, { baseUrl, token: 'tok', language: 'zh' })
-check(tools.size === 43, '43 tools registered', tools.size)
+await lib.apply(ctx, { baseUrl, token: 'tok', language: 'zh', toolProfile: 'full' })
+check(tools.size === EXPECTED_TOOLS, EXPECTED_TOOLS + ' tools registered', tools.size)
+check(presets.length === 6, '6 subagent role presets registered', presets.length)
+check(presets.every(p => p.plugins?.[0]?.config?.registerPresets === false), 'presets reuse plugin without recursive preset registration')
 check(pre.length === 1, 'pre-execute approval hook registered', pre.length)
 check(routes.some(r => r.path === '/zipx-media'), 'media route registered')
 check(routes.some(r => r.path === '/zipx-auth/status'), 'auth status route registered')
@@ -210,7 +215,7 @@ check(routes.some(r => r.path === '/zipx-doctor'), 'doctor route registered')
 check(routes.some(r => r.path === '/zipx-budget'), 'budget route registered')
 
 // 1) presentationMeta exists, is JSON-safe, and is small.
-for (const name of ['zipx_project_state', 'zipx_preview_action', 'zipx_confirm_step', 'zipx_artifacts', 'zipx_step_result', 'zipx_read_asset', 'zipx_cost', 'zipx_watch_step', 'zipx_delivery', 'zipx_get_locks', 'zipx_list_projects', 'zipx_bind_project']) {
+for (const name of ['zipx_project_state', 'zipx_project_overview', 'zipx_preview_action', 'zipx_confirm_step', 'zipx_artifacts', 'zipx_step_result', 'zipx_read_asset', 'zipx_cost', 'zipx_watch_step', 'zipx_delivery', 'zipx_get_locks', 'zipx_list_projects', 'zipx_bind_project', 'zipx_turn_receipt', 'zipx_progress', 'zipx_task_expert']) {
   const tool = tools.get(name)
   check(tool && typeof tool.output.presentationMeta === 'function', name + ' has presentationMeta')
   if (tool) {
@@ -280,7 +285,10 @@ check(createBody && createBody.initial_content === '用户的故事母本', 'cre
 check(createBody && createBody.story_requirements && createBody.story_requirements.chapter_count === 12, 'episodes map to story_requirements.chapter_count', JSON.stringify(createBody).slice(0, 240))
 check(createBody && createBody.story_requirements && createBody.story_requirements.words_per_chapter === 1200, 'series defaults to 1200 words per chapter', JSON.stringify(createBody).slice(0, 240))
 check(createBody && createBody.target_runtime_s === 90, 'duration_s maps to target_runtime_s', JSON.stringify(createBody).slice(0, 240))
-check(createBody && !('episodes' in createBody) && !('duration_s' in createBody) && !('form' in createBody), 'create no longer sends fields the backend silently drops', JSON.stringify(createBody).slice(0, 240))
+check(createBody && !('episodes' in createBody) && !('duration_s' in createBody), 'create no longer sends fields the backend silently drops', JSON.stringify(createBody).slice(0, 240))
+// 2026-11-19：后端 DirectorSetupRequest 新增 form（film/series → narrative_form），
+// 此前插件带着这个参数、后端 Pydantic 静默丢弃 ⇒ 60 秒短片仍按连续剧编译。
+check(createBody && createBody.form === 'series', 'form is forwarded to /setup', JSON.stringify(createBody).slice(0, 240))
 check(createBody && createBody.workflow_type === 'idea2video', 'create defaults to idea2video', JSON.stringify(createBody).slice(0, 240))
 check(seen.some(line => line.includes('POST /api/v3/director/setup')), 'create goes through /setup (workflow_type capable)')
 

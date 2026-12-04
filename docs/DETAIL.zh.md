@@ -6,8 +6,8 @@
 >
 > **1.0.2（2026-11-19）**：仓库更名为 **`dsh-director`**，README/索引/包元数据里的地址统一到新仓库
 > （旧 GitHub 链接 301 重定向）。**1.0.1（2026-11-19）**：包名迁移为 **`dsh-director`**（旧包 `@zipx/dsh-plugin` 停在 0.3.0）；
-> 统一显示名为 **DSH导演 / DSH Director**；43 个工具全部带
-> `presentationMeta`，43 张 keyed 原生卡；付费走 `tools/pre-execute` 原生批准；长任务走
+> 统一显示名为 **DSH导演 / DSH Director**；默认 core 15 个导演原语（完整 57 个工具在 full 档）全部带
+> `presentationMeta`，22 张专用卡（其余落通用卡）；付费走 `tools/pre-execute` 原生批准；长任务走
 > `ctx.jobs.start`；右侧栏工作台/产物/知识/复盘/交付；token 进 DSH Credentials；
 > 项目库、分集、团队、产品图、导出包与知识库都在 DSH 内可用。
 
@@ -68,7 +68,7 @@ ZipX 产物（剧本/分镜/关键帧/成片）
 | `zipx_chat` | POST /chat | 写 | ✔ |
 
 `zipx_chat` 是**旧对话系统**的 fallback：它会把一句话交给 ZipX 的意图分类 → Guard → 派发链。
-新路径（其余 42 个工具）直接打后端步骤端点，**不经过** `DirectorAgent.chat()`。P3 起 `zipx_chat` 下线。
+新路径（其余工具）直接打后端步骤端点，**不经过** `DirectorAgent.chat()`。P3 起 `zipx_chat` 下线。
 
 ## 2.5 `capabilities.endpoints` 只是 **v5 增量**清单（别当成全量 API）
 
@@ -125,7 +125,7 @@ MISS @deepseek-ai/dsh-agent-preset      ← profile 的 node_modules 里根本�
 * 换成绝对路径可以跑，但那就不是可分发的包了。
 
 **所以本期的等价物是两条**：
-1. `zipx-tools` 行**全局注册** 43 个工具——任何会话都能看到（比“选对 preset”更不容易漏）；
+1. `zipx-tools` 行**全局注册**默认 15 个导演原语（full 档 57 个）——任何会话都能看到（比“选对 preset”更不容易漏）；
 2. `systemPrompt` 段落 `zipx:creator-bridge` 承载「这套工具是什么 + 四条纪律」，不依赖任何额外包。
 
 要做真正的专属 preset，正确路径是**由已经依赖 `dsh-agent-preset` 的宿主 bundle 来声明这一行**（例如企业自己的组合包），

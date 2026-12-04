@@ -16,7 +16,7 @@
 
     function GateBadge(props) {
       var status = props.status || 'unknown';
-      return h(Badge, { color: gateColor(status), tint: status === 'unknown' || status === 'unchecked' ? 'transparent' : 'rgba(127,127,127,0.08)', dot: true },
+      return h(Badge, { color: gateColor(status), tint: status === 'unknown' || status === 'unchecked' ? 'transparent' : TINT.flat, dot: true },
         props.label || status);
     }
 
@@ -31,8 +31,18 @@
       }, props.icon || null, props.children);
     }
 
+    /**
+     * 统一卡框。所有卡共用同一个边框/底色/标题槽（A：颜色只走 --dsw-*），
+     * category 是「这张卡属于哪一类」的类别条（任务轨迹/产物/决定/失败/项目），
+     * 让六类卡一眼可辨，而不是把所有东西拼成一张大卡。
+     */
     function Card(props) {
-      return h('div', { style: Object.assign({}, S.card, props.style || null), 'data-zipx-card': props.kind || 'card' },
+      return h('div', { style: Object.assign({}, S.card, props.style || null), 'data-zipx-card': props.kind || 'card', 'data-zipx-category': props.category || '' },
+        props.category
+          ? h('div', { style: S.category },
+            h('span', { style: Object.assign({}, S.categoryBar, { background: props.categoryColor || C.accent }) }),
+            h('span', { style: { fontSize: 10.5, fontWeight: 700, letterSpacing: '0.04em', color: props.categoryColor || C.accent } }, props.category))
+          : null,
         h('div', { style: S.cardHead },
           props.icon ? h('span', { style: { color: C.accent, display: 'inline-flex' } }, props.icon) : null,
           h('span', { style: S.cardTitle }, props.title),

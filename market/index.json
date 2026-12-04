@@ -115,13 +115,13 @@
           "commercial-video"
         ],
         "sortKeys": {
-          "updated": 1795075639
+          "updated": 1796355777
         }
       },
       "versions": [
         {
-          "version": "1.0.2",
-          "publishTimestamp": 1795075639,
+          "version": "1.0.17",
+          "publishTimestamp": 1796355777,
           "source": {
             "type": "npm",
             "registry": "https://registry.npmjs.org"

@@ -41,6 +41,29 @@ ZipX 是**执行与质量引擎**，DSH 只负责跟用户对话。你在 DSH �
 - **不要在同一段 `run_code` 里既 `ask_user_question` 又发起付费动作**：问题本身也会吃掉那 120 秒。问用户单独一次 `run_code`，同样传 `timeoutMs: 600000`。
 - 被拒绝或超时后只说事实（「未执行、没有扣费」），不要连续重试同一动作；先 `zipx_connect` 看确认通道，或让用户把会话权限切到「询问」。
 
+## DSH authorship：用导演原语写，不用工作流按钮（2026-11-23）
+
+目标：**DSH 写、判断、对话；ZipX 供契约、知识、验收、渲染、账本。**
+
+| 原语 | 用途 | 付费 |
+|---|---|---|
+| `zipx_spec` | 读/改 CreativeSpec（series / single_film / prose_voiceover / commercial） | 免费 |
+| `zipx_brief` | 读某一步的 ExpertBrief（契约/提示词/验收/当前版本） | 免费 |
+| `zipx_write` | 把写好的产物写回（author=dsh；必须带 base_version + brief_digest） | 免费 |
+| `zipx_review` | 只读评审（四态：pass/fail/warn/unchecked/not_applicable） | 免费 |
+| `zipx_ready` | 现在能做的任务 / 被什么挡住 | 免费 |
+| `zipx_plan` | 读/零成本提议计划 | 免费（提议） |
+| `zipx_approve` | 批准计划或放行一个付费检查点 | 会起跑生成 |
+| `zipx_run` | 执行一个就绪任务（付费要 confirm_paid=true） | 可能付费 |
+| `zipx_render` | 镜头级渲染：targets 免费，render 付费 | render 付费 |
+| `zipx_compare` | 两版对比（A/B、改后是否更好） | 免费 |
+| `zipx_continuity` | 连续性圣经（角色/场景/道具/视觉锚点，只读） | 免费 |
+
+写法：`zipx_brief(step)` → 写 → `zipx_write(..., base_version=..., brief_digest=...)` →
+`zipx_review(step)`。写回被 409 拒绝（版本/brief 变了）时，重新读 brief，不要覆盖。
+角色技能（showrunner / story-writer / screenwriter / storyboard-artist / continuity / critic）
+可以交给子 Agent；**一个产物只有一个写者**。
+
 ## 常见误用（都被真机事故验证过）
 
 | 误用 | 后果 | 正确做法 |

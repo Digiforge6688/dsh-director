@@ -6,8 +6,8 @@
 >
 > **1.0.2 (2026-11-19)**: canonical URLs moved to the renamed repository **`dsh-director`**
 > (the GitHub repo was renamed; old links 301-redirect). **1.0.1 (2026-11-19)**: package renamed to **`dsh-director`** (the old `@zipx/dsh-plugin` stays at 0.3.0);
-> display name unified as **DSH Director / DSH导演**; 43 tools with
-> `presentationMeta`, 43 keyed native cards; paid actions go through `tools/pre-execute`;
+> display name unified as **DSH Director / DSH导演**; 15 core primitives by default (57 in full mode) with
+> `presentationMeta`, 22 dedicated cards (the rest fall back to the generic card); paid actions go through `tools/pre-execute`;
 > long tasks use `ctx.jobs.start`; workbench, artifacts, knowledge, review and delivery live in
 > the right sidebar; project library, episodes, team, product images, export bundles and the
 > creator knowledge base are available inside DSH.

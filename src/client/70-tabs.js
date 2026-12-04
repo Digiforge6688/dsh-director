@@ -23,40 +23,241 @@
       return items;
     }
 
+    /** 每步门禁状态（读 state.gates.gates；不在前端重判分数）。 */
+    function gateMapOf(state) {
+      var rows = state && state.gates && Array.isArray(state.gates.gates) ? state.gates.gates : [];
+      var rank = { pass: 0, warn: 1, unchecked: 2, fail: 3 };
+      var rankOf = function (value) { return rank[value] === undefined ? 2 : rank[value]; };
+      var map = {};
+      for (var i = 0; i < rows.length; i += 1) {
+        var key = String(rows[i].step || '');
+        if (!key) continue;
+        var status = String(rows[i].status || 'unchecked');
+        var prev = map[key];
+        if (prev === undefined || rankOf(status) > rankOf(prev)) map[key] = status;
+      }
+      return map;
+    }
+    function countsLine(counts) {
+      var keys = Object.keys(counts || {});
+      var parts = [];
+      for (var i = 0; i < keys.length; i += 1) {
+        if (counts[keys[i]]) parts.push(keys[i] + ' ' + counts[keys[i]]);
+      }
+      return parts.join(' · ');
+    }
+    function fmtNumber(value) {
+      var n = Number(value);
+      if (!isFinite(n)) return '—';
+      return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    }
+
+    /**
+     * 工作台：当前步骤的**全文 + 门禁明细**（2026-11-21，业主 "右侧栏看不到正文/门禁"）。
+     *
+     * 此前这里读 /artifacts?slim=1 —— 那个投影按契约**去正文**，所以面板永远只有
+     * 媒体缩略图和一句状态。现在改为读唯一读模型 /result?full=1（与对话卡同源），
+     * 并轮询 brief（updated_at/status）在产物落盘后自动换成新版全文；门禁分层来自
+     * 同一份 project_summary（gate.rows），不在前端拼判据。
+     */
+    /**
+     * 右栏「导演台」（R4 §6.4 / B）。
+     *
+     * 只讲四件事：14 步状态（点 + 右对齐事实）、本步产物摘要、待你决定 1 条、
+     * 最近 3 条；底部是去 Studio 的「制作单」深链。全文审阅交给 Studio，
+     * 右栏不再承载第二套全文阅读器。
+     *
+     * 付费动作的**唯一**路径（E）：先 POST /preview（零成本）→ 就地渲染决定卡 →
+     * 用户点确认才 POST /dispatch（confirm:true + idempotency_key）。这里没有
+     * window.confirm，也不直连 /steps/{step}/confirm 或 /regenerate。
+     */
     function WorkbenchTab(props) {
       var t = props.t;
       var store = useZipxStore();
       var params = tabParams(props);
       var projectId = String(params.projectId || store.projectId || '');
       var view = String(params.view || 'workbench');
-      var selected = useState('');
-      var artifacts = useState(null);
-      var steps = useState([]);
-      var doctor = useState(null);
-      var error = useState('');
       var sid = String(props.sessionId || '');
+      var scopeId = useState('');
+      var scope = useState(null);
+      var rootEpisodes = useState([]);
+      var loading = useState(false);
+      var error = useState('');
+      var picked = useState(String(params.step || ''));
+      var artifact = useState(null);
+      var artifactLoading = useState(false);
+      var decision = useState(null);
+      var dispatch = useState({ busy: false, notice: '', error: '' });
+      var doctor = useState(null);
+      var me = useState(null);
+      var reloadTick = useState(0);
+      var activeProjectId = scopeId[0] || projectId;
+
+      var loadScope = function (id) {
+        if (!id) { scope[1](null); return; }
+        loading[1](true);
+        void call('/project/' + encodeURIComponent(id) + '/overview').then(function (res) {
+          loading[1](false);
+          if (!res.ok || !res.json) { error[1](apiErrorText(t, res)); return; }
+          error[1]('');
+          scope[1](res.json);
+          if (id === projectId) rootEpisodes[1](asArray(res.json.episodes));
+        });
+      };
       useEffect(function () {
         if (sid) { RUNTIME.lastSessionId = sid; void loadSession(sid); }
-        if (projectId && !store.projectId) {
-          void call('/session/' + encodeURIComponent(sid)).then(function () { void loadSession(sid, true); });
-        }
+        scopeId[1]('');
+        picked[1](String(params.step || ''));
       }, [sid, projectId]);
       useEffect(function () {
-        if (!projectId) return;
-        void call('/workflow-steps?project_id=' + encodeURIComponent(projectId)).then(function (res) {
-          if (res.ok && res.json) steps[1](asArray(res.json.steps || res.json));
-        });
-        if (view === 'doctor') {
-          void call(DOCTOR).then(function (res) { if (res.ok) doctor[1](res.json); });
-        }
-      }, [projectId, view]);
-      var step = selected[0] || (store.state && store.state.current && store.state.current.step) || '';
+        if (!activeProjectId) { scope[1](null); return; }
+        loadScope(activeProjectId);
+      }, [activeProjectId, reloadTick[0]]);
       useEffect(function () {
-        if (!projectId || !step) return;
-        void call('/project/' + encodeURIComponent(projectId) + '/artifacts?slim=1&media=1&steps=' + encodeURIComponent(step)).then(function (res) {
-          if (res.ok) artifacts[1](res.json); else error[1](apiErrorText(t, res));
+        if (!activeProjectId || view === 'doctor') return;
+        var timer = setInterval(function () {
+          if (typeof document !== 'undefined' && document.hidden) return;
+          reloadTick[1](function (n) { return n + 1; });
+        }, 15000);
+        return function () { clearInterval(timer); };
+      }, [activeProjectId, view]);
+      useEffect(function () {
+        if (view !== 'doctor') return;
+        void call(DOCTOR).then(function (res) { if (res.ok) doctor[1](res.json); });
+      }, [view]);
+      // 账号不一致时要说清「现在连的是谁」（读不到就写读不到，不冒充）。
+      useEffect(function () {
+        void call(ACCOUNT + '/me').then(function (res) {
+          if (res.ok && res.json && res.json.ok !== false) me[1](res.json);
         });
-      }, [projectId, step]);
+      }, []);
+      var current = (scope[0] && scope[0].state && scope[0].state.current) ? scope[0].state.current : {};
+      var stages = asArray(scope[0] && scope[0].stages);
+      var step = picked[0] || String(params.step || '') || String(current.step || '');
+      var stage = null;
+      for (var si = 0; si < stages.length; si += 1) {
+        if (String(stages[si].id || '') === step) { stage = stages[si]; break; }
+      }
+      useEffect(function () {
+        if (!activeProjectId || !step || view === 'doctor') { artifact[1](null); return; }
+        artifactLoading[1](true);
+        void call('/project/' + encodeURIComponent(activeProjectId) + '/result?step=' + encodeURIComponent(step)
+          + '&max_chars=700&max_media=4').then(function (res) {
+          artifactLoading[1](false);
+          artifact[1](res.ok && res.json ? res.json : null);
+        });
+      }, [activeProjectId, step, view, reloadTick[0]]);
+
+      // 决定卡里的付费确认：把预检结果挂住，用户点「确认执行」才派发。
+      var decide = function (action, params, label) {
+        var act = String(action || '');
+        // sign_lock 这类免费动作不在 /preview 的动作枚举里：交给导演，不假装预检过。
+        if (act !== 'advance_step' && act !== 'regenerate' && act !== 'resume' && act !== 'modify'
+          && act !== 'style_adjust' && act !== 'batch_modify' && act !== 'restart' && act !== 'pause'
+          && act !== 'start_workflow') {
+          sendToDirector(props, (label || act) + (step ? '（当前步骤 ' + step + '）' : '') + '，先预检再按批准执行。');
+          return;
+        }
+        decision[1]({ action: act, label: label || act, loading: true, json: null, err: '' });
+        void call('/preview', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            project_id: activeProjectId,
+            action: act,
+            action_params: params || { step: step },
+            message: String(label || ''),
+            current_step: step,
+            language: '',
+          }),
+        }).then(function (res) {
+          if (!res.ok || !res.json) {
+            decision[1]({ action: act, label: label || act, loading: false, json: null, err: apiErrorText(t, res) });
+            return;
+          }
+          decision[1]({ action: act, label: label || act, loading: false, json: res.json, err: '' });
+        });
+      };
+      var confirmDecision = function () {
+        var d = decision[0];
+        if (!d || d.loading || !d.json || d.json.allowed !== true || dispatch[0].busy) return;
+        var action = d.action;
+        var key = idempotencyKey(activeProjectId, action);
+        dispatch[1]({ busy: true, notice: '', error: '' });
+        void call('/dispatch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            project_id: activeProjectId,
+            action: action,
+            action_params: { step: step },
+            message: String(d.label || action),
+            confirm: true,
+            idempotency_key: key,
+            language: '',
+          }),
+        }).then(function (res) {
+          if (!res.ok || !res.json) {
+            dispatch[1]({ busy: false, notice: '', error: apiErrorText(t, res) });
+            return;
+          }
+          var body = res.json;
+          var blocked = body.state === 'blocked' || body.state === 'failed';
+          dispatch[1]({
+            busy: false,
+            notice: blocked ? '' : t('workbench.dispatchedShort', { what: String(body.state || body.current_step || step) }),
+            error: blocked ? (String(body.reply || body.reason || t('dispatch.blocked'))) : '',
+          });
+          decision[1](null);
+          reloadTick[1](function (n) { return n + 1; });
+        });
+      };
+      var renderDecision = function () {
+        var d = decision[0];
+        if (!d) return null;
+        if (d.loading) return h('div', { style: Object.assign({}, S.card, { marginTop: 8 }) }, h('div', { style: S.sub }, t('workbench.previewing')));
+        if (d.err) return h('div', { style: Object.assign({}, S.card, { marginTop: 8 }) }, h(ErrLine, null, d.err));
+        var pv = d.json || {};
+        var status = pv.allowed === true ? 'pass' : pv.allowed === false ? 'fail' : 'unchecked';
+        var label = pv.allowed === true ? t('preview.allowed') : pv.allowed === false ? t('preview.blocked') : t('preview.unknown');
+        var cost = pv.cost_estimate || {};
+        var paid = cost.paid === true;
+        var kind = String(cost.estimate_kind || (paid ? 'unknown' : 'free'));
+        var quote = !paid ? t('preview.free')
+          : kind === 'precheck_threshold' ? t('card.decision.quotePrecheck')
+            : kind === 'step_fixed' || kind === 'fixed' ? t('card.decision.quoteFixed')
+              : t('card.decision.quoteUnknown');
+        var credits = cost.credits !== undefined ? cost.credits : cost.estimate_credits;
+        var balance = scope[0] && scope[0].budget ? scope[0].budget.balance : null;
+        var downstream = asArray(pv.downstream_impact);
+        var why = String(pv.reason_human || pv.reason || '');
+        return h(Card, {
+          title: t('card.decision.title'),
+          kind: 'zipx-decision-inline',
+          category: t('card.category.decision'),
+          categoryColor: 'var(--dsw-alias-state-warn-primary, light-dark(#8a5c00, #f0b024))',
+          badge: h(GateBadge, { status: status, label: label }),
+          style: { marginTop: 8 },
+          footer: [
+            h(Btn, { key: 'ok', primary: true, disabled: pv.allowed !== true || dispatch[0].busy, onClick: confirmDecision },
+              t('card.decision.confirm')),
+            h(Btn, { key: 'no', ghost: true, onClick: function () { decision[1](null); } }, t('cancel')),
+          ],
+        },
+          h('div', { style: S.col },
+            h('div', { style: S.row, flexWrap: 'wrap' }, h(GateBadge, { status: status, label: label }), h('span', { style: S.mono }, d.action)),
+            why ? h('div', { style: { fontSize: 12, color: pv.allowed === false ? C.fail : C.muted } }, textOf(why, 420)) : null,
+            h('div', { style: S.kv }, h('span', { style: S.kvKey }, t('card.decision.quote')),
+              h('span', { style: S.kvVal }, quote + (paid ? ' · ' + (credits === null || credits === undefined ? t('composer.costUnknown') : t('preview.cost', { credits: credits, currency: 'credits' })) : ''))),
+            h('div', { style: S.kv }, h('span', { style: S.kvKey }, t('card.decision.balance')),
+              h('span', { style: S.kvVal }, balance === null || balance === undefined ? t('card.decision.balanceUnknown') : t('preview.cost', { credits: balance, currency: 'credits' }))),
+            h('div', { style: S.kv }, h('span', { style: S.kvKey }, t('card.decision.impact')),
+              h('span', { style: S.kvVal }, downstream.length ? t('card.decision.impactNext', { step: downstream.slice(0, 3).join(' / ') }) : t('card.decision.impactNone'))),
+            h('div', { style: S.kv }, h('span', { style: S.kvKey }, t('card.decision.stop')),
+              h('span', { style: S.kvVal }, paid ? t('card.decision.canStop') : t('card.decision.free'))),
+            dispatch[0].error ? h(ErrLine, null, dispatch[0].error) : null));
+      };
+
       if (view === 'doctor') {
         return h('div', { style: S.body },
           h('h3', { style: S.title }, t('workbench.doctor')),
@@ -64,35 +265,133 @@
           h('div', { style: { marginTop: 8 } }, h(Btn, { icon: h(RefreshIcon, null), onClick: function () { doctor[1](null); void call(DOCTOR).then(function (res) { if (res.ok) doctor[1](res.json); }); } }, t('refresh'))));
       }
       if (!projectId) {
+        if (store.otherAccount) {
+          return h('div', { style: S.body },
+            h('h3', { style: S.title }, t('workbench.tabTitle')),
+            h('div', { style: S.card },
+              h('div', { style: { fontSize: 12, fontWeight: 600, color: C.warn, marginBottom: 4 } }, t('workbench.otherAccountTitle')),
+              h('div', { style: { fontSize: 12, lineHeight: 1.6 } }, t('workbench.otherAccount', {
+                account: me[0] && (me[0].email || me[0].name) ? String(me[0].email || me[0].name) : t('settings.accountUnknown'),
+              })),
+              h('div', { style: { fontSize: 11.5, color: C.muted, marginTop: 6 } }, t('workbench.otherAccountHint'))),
+            h('div', { style: Object.assign({}, S.row, { marginTop: 8 }) },
+              h(Btn, { primary: true, onClick: function () { pushNotice(t('settings.entryHint')); } }, t('settings.open')),
+              h(Btn, { icon: h(RefreshIcon, null), onClick: function () { void loadSession(sid, true); } }, t('refresh')),
+              h(Btn, { onClick: openLibrary }, t('projects.title'))));
+        }
         return h('div', { style: S.body }, h(Empty, null, t('workbench.empty')), h('div', { style: { textAlign: 'center' } }, h(Btn, { primary: true, onClick: openLibrary }, t('projects.title'))));
       }
-      var current = store.state && store.state.current ? store.state.current : {};
+      var root = scope[0] || {};
+      var projectTitle = (root.project && root.project.title) || (store.project && store.project.title) || shortId(projectId);
+      var currentStep = String(current.step || '');
+      var scopeStage = stage;
+      var decisionRow = scopeStage && scopeStage.decision ? scopeStage.decision : null;
+      var decisionOptions = asArray(decisionRow && decisionRow.options);
+      var primaryOption = decisionOptions.length ? decisionOptions[0] : null;
+      var secondaryOption = decisionOptions.length > 1 ? decisionOptions[1] : null;
+      var nextStep = String((root.state && root.state.next_step) || '');
+      var nextLabel = '';
+      for (var ni = 0; ni < stages.length; ni += 1) {
+        if (String(stages[ni].id || '') === nextStep) { nextLabel = String(stages[ni].label || nextStep); break; }
+      }
+      var d = artifact[0];
+      var dGate = (d && d.gate) || {};
+      var countsText = d ? Object.keys(d.counts || {}).filter(function (k) { return d.counts[k]; }).map(function (k) { return t('unit.' + k, { n: d.counts[k] }); }).join(' · ') : '';
+      var recent = asArray(root.state && root.state.recent_events).slice(-3).reverse();
+      var scopeBtn = function (id, label) {
+        var on = String(scopeId[0] || '') === String(id || '');
+        return h('button', {
+          key: 'scope' + (id || 'root'), type: 'button',
+          style: Object.assign({}, S.item, on ? S.itemOn : null, { width: 'auto', flex: '0 0 auto', padding: '3px 9px' }),
+          onClick: function () { scopeId[1](id || ''); picked[1](''); },
+        }, h('span', { style: { fontSize: 12 } }, label));
+      };
       return h('div', { style: S.body },
         h('div', { style: S.row },
-          h('h3', { style: S.title }, store.project ? store.project.title : shortId(projectId)),
+          h('h3', { style: S.title }, projectTitle),
           h('span', { style: S.spacer }),
-          h(Btn, { icon: h(RefreshIcon, null), onClick: function () { void loadSession(sid, true); } }, t('refresh'))),
-        h('div', { style: { marginTop: 6 } }, h(StepLine, { t: t, current: current, gate: store.state && store.state.gates ? store.state.gates.overall : 'unchecked' })),
+          h(Btn, { icon: h(RefreshIcon, null), onClick: function () { reloadTick[1](function (n) { return n + 1; }); } }, t('refresh'))),
+        h('div', { style: { fontSize: 11.5, color: C.muted } }, t('workbench.tabTitle') + ' · ' + (current.label || currentStep || '—')),
+        error[0] ? h(ErrLine, null, error[0]) : null,
+        loading[0] && !scope[0] ? h(Empty, null, t('loading')) : null,
+        rootEpisodes[0].length ? h('div', { style: Object.assign({}, S.row, { flexWrap: 'wrap', margin: '6px 0' }) },
+          h('span', { style: { fontSize: 11.5, color: C.muted } }, t('workbench.scope')),
+          scopeBtn('', t('workbench.parent')),
+          rootEpisodes[0].map(function (ep, i) {
+            var id = String((ep && (ep.id || ep.project_id)) || '');
+            var no = (ep && (ep.episode_number || ep.number)) || (i + 1);
+            return scopeBtn(id, t('workbench.episode', { n: no }));
+          })) : null,
         h('div', { style: S.sep }),
-        h('div', { style: { fontSize: 12, fontWeight: 600, marginBottom: 4 } }, t('workbench.steps')),
-        h('div', { style: S.list }, steps[0].map(function (item, i) {
-          var id = String(item.id || item.step || '');
-          var label = item.label || item.label_zh || item.name || id;
-          var on = id === step;
-          return h('button', { key: id + i, type: 'button', style: Object.assign({}, S.item, on ? S.itemOn : null), onClick: function () { selected[1](id); } },
-            h('span', { style: Object.assign({}, S.mono, { color: C.muted, width: 22 }) }, String(i + 1)),
-            h('span', { style: { flex: '1 1 auto' } }, label),
-            on ? h(Badge, { color: C.accent, tint: TINT.accent }, t('state.step')) : null);
+        // 14 步状态列表：状态点 + 右对齐事实（章/场/镜/帧/条/秒）。
+        h('div', { style: { fontSize: 11.5, fontWeight: 600, color: C.muted, marginBottom: 3 } }, t('workbench.stepsTitle')),
+        h('div', { style: S.col }, stages.map(function (st, i) {
+          var on = String(st.id || '') === step;
+          var facts = stageFacts(t, st.artifact && st.artifact.counts);
+          var tone = stageTone(st, currentStep);
+          return h('button', {
+            key: String(st.id || i), type: 'button',
+            style: Object.assign({}, S.stageRow, on ? S.stageRowOn : null),
+            title: (st.label || st.id || '') + ' · ' + stageStateLabel(t, st, currentStep) + (st.gate && st.gate.state ? ' · ' + t('workbench.stageGate', { status: gateLabel(t, st.gate.state) }) : ''),
+            onClick: function () { picked[1](String(st.id || '')); },
+          },
+            h('span', { style: Object.assign({}, S.stageDot, { background: tone }) }),
+            h('span', { style: { flex: '1 1 auto', minWidth: 0, fontSize: 12, fontWeight: on ? 650 : 500 } }, String(st.label || st.id || '')),
+            h('span', { style: Object.assign({}, S.stat, { marginLeft: 'auto', textAlign: 'right' }) }, facts || '—'));
         })),
         h('div', { style: S.sep }),
-        h('div', { style: { fontSize: 12, fontWeight: 600, marginBottom: 4 } }, t('workbench.artifacts')),
-        error[0] ? h(ErrLine, null, error[0]) : null,
-        artifacts[0] ? h(MediaGrid, { items: artifactItems(artifacts[0], step), onOpen: function (item) { openRightTab('zipx-artifact', { projectId: projectId, step: item.step, path: item.path, url: item.url, kind: item.kind }); } }) : h(Empty, null, t('loading')),
-        h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 10 } },
-          h(Btn, { primary: true, onClick: function () { sendToDirector(props, '推进当前步骤，先预检再按批准执行。'); } }, t('workbench.advance')),
-          h(Btn, { onClick: function () { sendToDirector(props, '重做这一步，先预检再按批准执行。'); } }, t('workbench.regenerate')),
-          h(Btn, { onClick: function () { openRightTab('zipx-delivery', { projectId: projectId }); } }, t('workbench.delivery')),
-          h(Btn, { onClick: function () { openRightTab('zipx-studio', { projectId: projectId, step: step }); } }, t('workbench.legacy'))));
+        // 本步产物摘要（正文节选/计数/门禁/媒介/版本/partial）。
+        h('div', { style: { fontSize: 11.5, fontWeight: 600, color: C.muted, marginBottom: 3 } }, t('workbench.artifactTitle')),
+        artifactLoading[0] ? h('div', { style: S.sub }, t('loading')) : !d ? h(Empty, null, t('workbench.noArtifact')) : h('div', { style: S.col },
+          h('div', { style: S.row, flexWrap: 'wrap' },
+            h(GateBadge, { status: dGate.overall || 'unchecked', label: gateLabel(t, dGate.overall) }),
+            d.version !== null && d.version !== undefined ? h(Badge, { color: C.muted }, t('card.artifact.version', { version: d.version })) : null,
+            h('span', { style: S.stat }, d.has_content ? t('workbench.chars', { n: d.text_chars || 0 }) : '')),
+          d.has_content ? h('div', { style: { fontSize: 12 } }, gateScoreText(t, dGate)) : null,
+          scopeStage && scopeStage.artifact && scopeStage.artifact.partial
+            ? h('div', { style: { fontSize: 11.5, color: C.warn } }, t('card.artifact.partial', { done: scopeStage.artifact.partial.done, total: scopeStage.artifact.partial.total })) : null,
+          d.summary ? h('div', { style: { fontSize: 12, color: C.muted } }, textOf(d.summary, 220)) : null,
+          countsText ? h('div', { style: Object.assign({}, S.mono, { color: C.muted }) }, countsText) : null,
+          !d.has_content ? h('div', { style: { fontSize: 11.5, color: C.muted } }, d.empty_reason || t('workbench.noArtifact'))
+            : d.text ? h('pre', { style: S.excerpt }, textOf(d.text, 300)) : null,
+          asArray(d.media).length ? h(MediaGrid, {
+            items: asArray(d.media),
+            onOpen: function (item) { openRightTab('zipx-assets', { projectId: activeProjectId, step: step, path: item.path, url: item.url, kind: item.kind }); },
+          }) : null,
+          h('div', { style: S.row, flexWrap: 'wrap', marginTop: 2 },
+            h(Btn, { ghost: true, onClick: function () { openStudioLink(projectId, step, 'record'); } }, t('workbench.openFull')))),
+        h('div', { style: S.sep }),
+        // 待你决定：一条。
+        h('div', { style: { fontSize: 11.5, fontWeight: 600, color: C.muted, marginBottom: 3 } }, t('workbench.decisionTitle')),
+        !decisionRow ? h('div', { style: { fontSize: 11.5, color: C.muted } }, t('workbench.noDecision')) : h('div', { style: S.col },
+          h('div', { style: { fontSize: 12, fontWeight: 600 } }, textOf(decisionRow.title || '', 180)),
+          decisionRow.why ? h('div', { style: { fontSize: 11.5, color: C.muted } }, textOf(decisionRow.why, 260)) : null,
+          h('div', { style: { fontSize: 11.5, color: C.muted } }, t('card.decision.impact') + '：' + (nextLabel ? t('card.decision.impactNext', { step: nextLabel }) : t('card.decision.impactNone'))
+            + ' · ' + t('card.decision.stop') + '：' + (asArray(decisionOptions).some(function (o) { return o && o.paid; }) ? t('card.decision.canStop') : t('card.decision.free'))),
+          primaryOption ? h('div', { style: Object.assign({}, S.row, { flexWrap: 'wrap' }) },
+            h(Btn, {
+              primary: true, disabled: Boolean(primaryOption.disabledReason),
+              title: primaryOption.disabledReason || '',
+              onClick: function () { decide(primaryOption.id, { step: step }, primaryOption.label); },
+            }, t('workbench.preflight')),
+            secondaryOption ? h(Btn, { ghost: true, onClick: function () { decide(secondaryOption.id, { step: step }, secondaryOption.label); } }, secondaryOption.label || secondaryOption.id) : null,
+            h(Btn, { ghost: true, onClick: function () { openStudioLink(projectId, step, 'record'); } }, t('projectCard.review'))) : null,
+          renderDecision()),
+        h('div', { style: S.sep }),
+        // 最近三条。
+        h('div', { style: { fontSize: 11.5, fontWeight: 600, color: C.muted, marginBottom: 3 } }, t('workbench.recentTitle')),
+        recent.length ? h('div', { style: S.list }, recent.map(function (ev, i) {
+          return h('div', { key: 're' + i, style: { display: 'flex', gap: 8, fontSize: 11.5, alignItems: 'baseline' } },
+            h('span', { style: Object.assign({}, S.stageDot, { background: C.flat, alignSelf: 'center' }) }),
+            h('span', { style: { flex: '1 1 auto', minWidth: 0 } }, textOf(ev.summary || ev.title || ev.type || '', 140)),
+            ev.at || ev.created_at ? h('span', { style: S.stat }, String(ev.at || ev.created_at).slice(5, 16)) : null);
+        })) : h('div', { style: { fontSize: 11.5, color: C.muted } }, t('workbench.noRecent')),
+        dispatch[0].notice ? h('div', { style: { fontSize: 11.5, color: C.pass } }, dispatch[0].notice) : null,
+        dispatch[0].error ? h(ErrLine, null, dispatch[0].error) : null,
+        h('div', { style: S.sep }),
+        h('div', { style: S.col },
+          h(Btn, { primary: true, onClick: function () { openStudioLink(projectId, step, 'record'); } }, t('workbench.record')),
+          h('div', { style: { fontSize: 11, color: C.muted } }, t('workbench.recordHint'))));
     }
 
     /** 全项目资产库（P0-4）：所有步骤的图片/视频/音频 + 版本链 + 可下载清单。 */
@@ -101,23 +400,87 @@
       var store = useZipxStore();
       var params = tabParams(props);
       var projectId = String(params.projectId || store.projectId || '');
+      // 卡片的媒体点开后落到「资产」tab（右栏只剩 3 个 tab，不再有单独的产物 tab）：
+      // 带 path/url 打开时先把这一条放在最上面预览。
+      var openPath = String(params.path || '');
+      var openUrl = String(params.url || '');
+      var openKind = String(params.kind || '');
+      var manualOpen = useState(null);
       var payload = useState(null);
+      var epPayload = useState(null);
       var repairs = useState(null);
       var filter = useState('');
       var error = useState('');
       var notice = useState('');
+      var busyRepair = useState('');
       var load = function () {
         if (!projectId) return;
         void call('/project/' + encodeURIComponent(projectId) + '/artifacts?slim=1&media=1').then(function (res) {
           if (res.ok) payload[1](res.json); else error[1](apiErrorText(t, res));
         });
-        // 版本链只读：采纳/退回是写操作，交给对话里的 zipx_repair_action（面板不造第二套）。
+        // 2026-11-22：母项目的分镜/关键帧/视觉资产都在**剧集子项目**里；只读母项目时
+        // 面板永远"没有产物"（用户原话：前端完全看不到分镜设计/分镜图片/视觉资产）。
+        // 这里按 episodes 逐个取子项目产物，并给每一项打上集号。
+        void call('/project/' + encodeURIComponent(projectId) + '/episodes').then(function (res) {
+          var eps = res.ok && res.json ? asArray(res.json.episodes) : [];
+          if (!eps.length) { epPayload[1]([]); return; }
+          var pending = eps.length;
+          var acc = [];
+          for (var i = 0; i < eps.length; i += 1) {
+            (function (ep) {
+              var epId = String((ep && (ep.id || ep.project_id)) || '');
+              var epNo = (ep && (ep.episode_number || ep.number)) || (i + 1);
+              var label = '第' + epNo + '集';
+              if (!epId) { pending -= 1; if (!pending) epPayload[1](acc); return; }
+              void call('/project/' + encodeURIComponent(epId) + '/artifacts?slim=1&media=1').then(function (r2) {
+                if (r2.ok && r2.json) acc.push({ id: epId, label: label, number: epNo, payload: r2.json });
+                pending -= 1;
+                if (!pending) {
+                  acc.sort(function (a, b) { return a.number - b.number; });
+                  epPayload[1](acc);
+                }
+              });
+            })(eps[i]);
+          }
+        });
+        // 版本链读走只读代理；可行动作由后端 actions 给出（面板不按 decision 猜）。
         void call('/zipx-os/repair/' + encodeURIComponent(projectId)).then(function (res) {
           if (res.ok && res.json) repairs[1](asArray(res.json.attempts));
         });
       };
       useEffect(load, [projectId]);
+      // 采纳/退回/重同步是**免费写动作**：面板直接调后端（/zipx-api 是可写的同源代理）。
+      var doRepair = function (row, action) {
+        var id = String((row && row.id) || '');
+        if (!id) return;
+        busyRepair[1](id);
+        notice[1]('');
+        void repairAction(projectId, id, action).then(function (res) {
+          busyRepair[1]('');
+          if (!res.ok) { error[1](apiErrorText(t, res)); return; }
+          error[1]('');
+          notice[1](action === 'adopt' ? t('repair.doneAdopt')
+            : action === 'rollback' ? t('repair.doneRollback') : t('repair.doneResync'));
+          load();
+        });
+      };
       var items = payload[0] ? artifactItems(payload[0], '') : [];
+      var epGroups = epPayload[0] || [];
+      for (var gi = 0; gi < epGroups.length; gi += 1) {
+        var gItems = artifactItems(epGroups[gi].payload, '');
+        for (var gj = 0; gj < gItems.length; gj += 1) {
+          items.push({
+            step: epGroups[gi].label + ' · ' + gItems[gj].step,
+            path: gItems[gj].path, kind: gItems[gj].kind, url: gItems[gj].url,
+            episode: epGroups[gi].label,
+          });
+        }
+      }
+      var opened = manualOpen[0] || null;
+      if (!opened && openUrl) opened = { path: openPath, url: openUrl, kind: openKind || (/mp4|webm|mov/i.test(openPath) ? 'video' : 'image') };
+      else if (!opened && openPath) {
+        for (var oi = 0; oi < items.length; oi += 1) { if (items[oi].path === openPath) { opened = items[oi]; break; } }
+      }
       var counts = { image: 0, video: 0, audio: 0, other: 0 };
       for (var i = 0; i < items.length; i += 1) { counts[items[i].kind] = (counts[items[i].kind] || 0) + 1; }
       var shown = filter[0] ? items.filter(function (x) { return x.kind === filter[0]; }) : items;
@@ -153,6 +516,10 @@
           h(Btn, { icon: h(RefreshIcon, null), onClick: load }, t('refresh'))),
         h('div', { style: { fontSize: 11.5, color: C.muted } }, t('assets.subtitle')),
         error[0] ? h(ErrLine, null, error[0]) : null,
+        opened ? h('div', { style: S.card },
+          h('div', { style: S.cardHead }, h('span', { style: S.cardTitle }, t('artifact.title'))),
+          h(MediaOne, { item: opened }),
+          h('a', { href: proxyMedia(opened.url), target: '_blank', rel: 'noreferrer', style: S.link }, t('artifact.download'))) : null,
         h('div', { style: Object.assign({}, S.row, { flexWrap: 'wrap', margin: '8px 0' }) },
           kinds.map(function (k) {
             var on = filter[0] === k[0];
@@ -169,10 +536,10 @@
         h('div', { style: S.list }, shown.slice(0, 200).map(function (item, idx) {
           return h('div', { key: (item.path || '') + idx, style: { display: 'flex', alignItems: 'center', gap: 8, padding: '5px 0', borderBottom: '1px solid ' + C.border, fontSize: 12 } },
             h('span', { style: Object.assign({}, S.mono, { color: C.muted, width: 92, flex: '0 0 auto' }) }, item.step || '—'),
-            h('span', { style: Object.assign({}, S.nowrap, { flex: '1 1 auto' }) }, item.path || ''),
-            h('span', { style: { color: C.muted, width: 44 } }, item.kind),
-            item.url ? h('a', { href: proxyMedia(item.url), download: '', target: '_blank', rel: 'noreferrer', style: S.link }, t('assets.download')) : h('span', { style: { color: C.muted } }, t('assets.noUrl')),
-            h(Btn, { ghost: true, onClick: function () { openRightTab('zipx-artifact', { projectId: projectId, step: item.step, path: item.path, url: item.url, kind: item.kind }); } }, t('open')));
+            h('span', { style: Object.assign({}, S.nowrap, { flex: '1 1 auto', minWidth: 0 }) }, item.path || ''),
+            h('span', { style: { color: C.muted, width: 40, flex: '0 0 auto' } }, item.kind),
+            item.url ? h('a', { href: proxyMedia(item.url), download: '', target: '_blank', rel: 'noreferrer', style: Object.assign({}, S.link, { whiteSpace: 'nowrap', flex: '0 0 auto' }) }, t('assets.download')) : h('span', { style: { color: C.muted, whiteSpace: 'nowrap' } }, t('assets.noUrl')),
+            h(Btn, { ghost: true, onClick: function () { manualOpen[1](item); } }, t('open')));
         })),
         shown.length > 200 ? h('div', { style: { fontSize: 11.5, color: C.muted, marginTop: 6 } }, t('assets.capped', { n: shown.length })) : null,
         h('div', { style: S.sep }),
@@ -182,7 +549,13 @@
             return h('div', { key: 'r' + idx, style: { display: 'flex', gap: 8, fontSize: 12, padding: '4px 0', borderBottom: '1px solid ' + C.border } },
               h('span', { style: Object.assign({}, S.mono, { width: 92, flex: '0 0 auto', color: C.muted }) }, String(a.step || '')),
               h('span', { style: { flex: '1 1 auto' } }, textOf(a.unit_ref || a.reason || a.decision || '', 120)),
-              h('span', { style: { color: a.decision === 'accepted' ? C.pass : a.decision === 'rejected' ? C.fail : C.muted } }, String(a.decision || '') + (a.rolled_back ? ' · rolled_back' : '')));
+              h('span', { style: { color: a.decision === 'accepted' ? C.pass : String(a.decision || '').indexOf('rejected') === 0 ? C.fail : C.muted } }, String(a.decision || '') + (a.rolled_back ? ' · rolled_back' : '')),
+              asArray(a.actions).length && a.id ? h('span', { style: { display: 'flex', gap: 4 } },
+                asArray(a.actions).map(function (act) {
+                  var label = act === 'adopt' ? t('repair.adopt') : act === 'rollback' ? t('repair.rollback') : t('repair.resync');
+                  return h(Btn, { key: act, ghost: true, disabled: busyRepair[0] === String(a.id), onClick: function () { doRepair(a, act); } },
+                    busyRepair[0] === String(a.id) ? t('repair.working') : label);
+                })) : null);
           }))
           : h(Empty, null, t('assets.noVersions')),
         h('div', { style: { fontSize: 11.5, color: C.muted, marginTop: 6 } }, t('assets.versionsHint')));

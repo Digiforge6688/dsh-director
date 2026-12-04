@@ -1,5 +1,169 @@
 # CHANGELOG
 
+## 1.0.17（2026-12-04，与当前导演台源码同步后重新加载）
+
+* 插件仍以 `link:E:/zipx/zipx-pro/integrations/dsh-plugin` 装在本机 DSH web 配置里。本次重建 `lib/` 并重新加载，让运行中的导演应用读到工作区里的面板与回执。
+* 不新增工具。ZipX 这一轮的形态、场次契约停步和剧本落盘在后端；插件继续展示后端回执。
+* 已发布 npm `dsh-director@1.0.17` 与别名 `dsh-zipx@1.0.17`。市场索引同步到 1.0.17。
+
+## 1.0.16（2026-12-02，分镜写回契约与剪辑升级兼容；工具面仍 57，面板/locale 不变）
+
+* `zipx-storyboard-artist` 技能改成**真实写回契约**：ShotPlan 是 scene-key map（`"0"/"1"`，不是 `{"scenes":…}` 包一层）；镜头键是 `idx` 不是 `shot`；`dialogue` 必须是对象数组（character/line/emotion/type）；时长只用 brief 的 `duration_ladder`，不自造 3/5/8/10。
+* 写回后 DSH 会重建 `storyboard_sheet` 并标 `_gate_stale`；没有重算 `storyboard_weave` / `coverage_plan_check` 时后端如实 `unchecked`（不是 pass），要新结论需重跑分镜步骤（付费，先确认）。
+* 兼容 ZipX 2026-12-02 剪辑升级（后端 `edit_plan` 已是真步骤：EDL v2 + E1；compose 出片后有 F1 成片证据）：插件工具面不变，`zipx_step_result` / `zipx_review` 多出的门禁字段按四态原样展示；不新增工具、不改面板与 locale。
+* **已发布 npm 1.0.16**，市场索引同步到 1.0.16。当前 DSH 以 `link:E:/zipx/zipx-pro/integrations/dsh-plugin` 安装；插件在 DSH 启动时一次性加载，重启 DSH 进程后才会读到新技能正文与重建后的 lib。
+
+## 1.0.15（2026-12-02，分镜契约同步；工具面仍 57，面板/locale 不变）
+
+* 分镜 Craft Gate 现在逐镜核对 `beat_ids` / `dialogue_ids` 与 ShotPlan 完全一致；不再从计划静默回填，缺失/改序/挪归属会 fail。`zipx-storyboard-artist` 技能把这条写成硬规则。
+* `zipx_step_result` 文本回执新增 `contracts` 行：只列非 pass 的 `storyboard_weave` / `coverage_plan_check`（warn 不拦、fail 才拦、not_applicable 不算通过），并给出首条原因；`zipx-critic` 技能同步四态口径。
+* 说明：这是技能正文与文本回执同步，工具面仍 57（core 15）、面板与 locale 未改；**已发布 npm 1.0.15**，市场索引同步到 1.0.15。当前 DSH 以 `link:E:/zipx/zipx-pro/integrations/dsh-plugin` 安装；插件在 DSH 启动时一次性加载，重启 DSH 进程后才会读到新技能正文与重建后的 lib（仅开新会话不会重载）。
+
+## 1.0.14（2026-11-25，验收脚本与创作系统对齐；工具面/面板逐字节不变）
+
+* 四条**过时断言**改到当前事实，验收不再"红着而功能正常"：
+  - 内嵌预览组件：`StudioEmbed` → `LegacyStudio`（iframe 走 `/zipx-embed/url`）；
+  - 组合树包名：`@zipx/dsh-plugin` → `dsh-director`（1.0 起改名，`zipx-tools` 行不变）；
+  - 市场索引版本：索引登记的是**已发布**版本（当前 1.0.8），本地构建不发布时必然落后；
+    判据改成"索引不得比本地包新"，本地未发布只记一行说明（与提交 376b99ed 同口径）；
+  - 凭证解析：`audit.mjs` / `e2e-write.mjs` / `verify.ps1` 收口到 `scripts/credential.mjs`
+    （`ZIPX_TOKEN` > `ZIPX_TOKEN_FILE` > `~/.zipx/dialogue-token.json` > `~/.zipx/account-token.json`）。
+    本机配对文件 2026-11-23 被迁移后只剩 `.migrated/.bak`，旧脚本抛裸 ENOENT，看着像插件坏了。
+* 验收支持**具名 SKIP**：账号项目数达上限时，写路径 E2E 建不出临时项目（后端 403
+  「免费版最多同时拥有 2 个项目，当前已有 15 个」），记 `SKIP` + 原因、退出码 3，
+  不再记成两项 FAIL，也不冒充 PASS。
+* 与 ZipX 后端 2026-11-25 版（P0–P4 + 15 个红逐个 triage）对跑：15 PASS / 1 SKIP / 0 FAIL。
+* 工具面 57（core 15）、面板、locale 与 1.0.13 逐字节一致——本次只改验收脚本与版本号。
+
+## 1.0.13（2026-11-23，与 ZipX 参考标准 A/C 收口对齐；工具面不变）
+
+* ZipX 后端本轮补齐了模板级参考标准的两条真实消费与一条写入口：LUFS 进终混
+  （参考标准优先于全局母版/平台档）、Studio 参考视频卡「设为标准」、只读对照 CLI。
+* 插件**不新增工具**：参考标准是模板配置，写入口在 Studio 参考视频卡；DSH 侧继续用
+  `zipx_creator_kb` 读知识库、`zipx_project_state` 看项目事实。工具面仍是 57（core 15）。
+* 本次重建/重装只为让运行中的插件与仓库源码同版本（1.0.12 → 1.0.13），
+  面板、工具、locale 与 1.0.12 逐字节一致。
+
+## 1.0.12（2026-11-23，点一步就真的打开它；母项目的步骤会带你进那一集）
+
+* **项目详情里点「创作步骤」不再只换个高亮**：以前 onClick 只 `selected[1](id)`，右侧栏什么都不出
+  （业主原话「点击进去每个工作流都没有看到产物」）。现在点一步直接把工作台开在**那一步**上，
+  正文 / 门禁 / 媒体同屏。
+* **工作台会把「这一步的产物在子项目里」说清楚**：母项目的链上列着分镜设计 / 分镜图片 / 视觉资产，
+  但它们只存在于剧集子项目。选中这类步骤时：只有一个子项目 → 自动把范围切过去并在界面上写明
+  「产物在第N集」；多个子项目 → 列出范围按钮让用户选（不猜、不伪造产物）。
+* 面板检查新增两条守卫：点一步必须真的开工作台、母项目步骤必须能路由到子项目。
+* 工具面 46（不变）；locale 454 → **456** 键 zh=en。
+
+## 1.0.11（2026-11-23，配对/账号界面在面板里就能打开）
+
+* **“DSH导演上没有设置按钮”的根因是入口错位，不是缺功能**：配对码 / 账号 / 余额
+  唯一的界面挂在 DSH **全局设置对话框**（slot settings.section），导航名还叫 “ZipX”；
+  而 DSH导演 是整屏面板，面板里没有通往它的门。于是一边提示“重新配对”，一边无处可配。
+  现在面板顶部有「连接设置」按钮，右栏有同一份 `SettingsSection` 的 tab
+  （kind zipx-settings）——**同一个组件、同一对端点**（/zipx-auth、/zipx-pair/connect），
+  不另造第二套配对逻辑；全局设置里那一份照旧可用。
+* **导航名改成插件名**：DSH 全局设置里的导航项由 “ZipX” 改为「DSH导演」/ “DSH Director”，
+  用户按插件名就能找到；页面标题仍是「ZipX 连接与账号」。
+* **两种说法都在界面里**：设置页写明“两扇门、同一页”（面板顶部 / DSH 设置 → DSH导演，
+  网页版 Ctrl+Alt+,）；右栏打不开时按钮如实说“打不开，请用全局设置”，不做点了没反应的按钮。
+* 账号不一致的空态新增一键「连接设置」（只说“去重新配对”却不给入口，等于没给解法）。
+* 面板检查新增三条守卫：面板自带连接设置入口、导航名与插件名一致、路标与回退文案存在。
+* 工具面 46（不变）；locale 450 → **454** 键 zh=en。
+
+## 1.0.10（2026-11-22，工作台能切到某一集；账号不一致不再谎称"未绑定"）
+
+* **历史产物终于能点开**：母项目的分镜设计 / 分镜图片 / 视觉资产都在**剧集子项目**里，
+  而工作台只列母项目的步骤 ⇒ 业主在右栏"看不到这个项目的历史产物预览"。现在
+  母项目 / 第N集 可切换（范围行），步骤列表、正文（/result?full=1）、每步门禁（/state）、
+  预检与付费动作全部跟着切到当前作用域——读的仍是同一套端点，不另造一套。
+* **账号不一致不再谎称"未绑定"**：DSH 设备换过配对账号时，会话绑定行还在、但属于
+  另一个 ZipX 账号，/session 只回 bound=false，面板于是显示"还没有绑定项目"。
+  后端 get_session 现在回 other_account=true（只回报"存在但不在你名下"，不回
+  project_id / 标题，跨账号不泄漏内容）；面板与标题栏 chip 明确写"本项目在另一个
+  账号下"、显示当前连接账号，并给出恢复路径（用项目账号在 Studio「用 DSH 创作」
+  取配对码 → 设置里粘贴）。
+* 真机（11-22）：项目 168d5d77 属于 rr@zipx.com，通道配的是 thinkiumtime@163.com，
+  /zipx-api/project/168d5d77/result 一直是 **403**（不是没有产物）。
+* 面板检查新增两条守卫：能切集；other_account 必须被解释。
+* locale 450 键 zh=en（新增 8 个）。
+
+## 1.0.9（2026-11-22，右栏能看到剧集产物）
+
+* **右栏「产物」不再只读母项目**：分镜设计 / 分镜图片 / 视觉资产都在**剧集子项目**里，
+  而面板一直按母项目取 /artifacts ⇒ 用户原话「无论是插件还是 studio 都见不到」。
+  现在先取 /project/{id}/episodes，再逐个取子项目产物，每一项的步骤名带集号
+  （第1集 · keyframes），点「打开」走既有产物查看器。
+* 真机验证（11-22）：第 1 集 keyframes 有 **88** 条媒体 URL、shared_visual_assets 1 条，
+  母项目侧只有 story/script/episodes —— 之前看到"空"是取错了项目，不是没产物。
+
+## 1.0.8（2026-11-21，付费动作也能在面板里执行）
+
+* **推进 / 重做从"发一句话给导演"变成真的执行**：先做零成本预检（同一端点
+  `POST /preview`），预检通过后点「直接执行」弹一次**把费用写清楚的**确认对话框
+  （费用未知就明说"按实际用量"），然后调 `POST /steps/{step}/confirm` 或
+  `POST /steps/{step}/regenerate`——与 `zipx_confirm_step` / `zipx_regenerate_step`
+  **同一对后端端点**，预检/409 原因/后台起跑/计费都在后端，面板不另造一条花钱通道；
+  模型侧仍走 DSH 批准卡，两条路径共用同一个守卫。「交给导演」保留为次要动作。
+* 派发后只说「已派发」，并立刻刷新状态；产物落盘由 brief 轮询接手（不假装完成）。
+* 面板检查新增守卫：付费动作必须带 confirm 对话框与同一对端点。
+* 工具面 46（不变）；locale 436 → **442** 键 zh=en。
+
+## 1.0.7（2026-11-21，写回与分页：面板不再转述，全文不再是 200k 就到底）
+
+* **全文可分页读完**：`/result?full=1` 一次响应的 200k 上限不再是"能看的全部"。
+  新增 `&offset=` 翻页与 `text_total` / `text_has_more` / `text_parts`（章/场/镜的起始与
+  长度，与正文由同一个 `full_text_parts` 派生）。工作台据此「继续加载」并可按段跳转，
+  如实显示「已显示 X / Y 字符」；复制按钮在只加载了一部分时明确写「复制已加载部分」。
+* **采纳 / 退回 / 重同步直接写回**：三者不生成任何东西、不花 credits，此前却把一句话塞回
+  对话让模型转述（"采纳这条修改：r-xxx"）。现在卡片与「资产库 → 版本链」直接
+  `POST /zipx-api/project/{id}/repair/{repair_id}/{action}`，成功后刷新并给出人话回执。
+* **可行动作由后端派生**：哪一行能采纳/退回此前是前端按 decision 前缀猜的——`rolled_back`
+  的行会显示一个必定失败的「退回」，真正能回退的 `accepted` 行反而没有按钮。新增
+  `repair_actions.available_actions`（唯一派生点），trail 端点给每行带 `actions`；
+  `zipx_repair_list` 的工具文本也逐条列出「可做=…」。
+* **推进/重做先预检**：付费动作在面板点下去先调 `POST /preview`（与 `zipx_preview_action`
+  同一端点），当场显示能不能做、为什么不能、预计花多少；执行仍交导演——花钱只有一条
+  确认路径（DSH 批准卡），面板不另造一条。
+* **后台任务的卡片自己盯产物**：DSH 没有 job→卡片的写接口，卡片此前会永远停在「运行中」，
+  得等模型补调 `zipx_step_result`。现在 `WatchCard` 自己读 `/result?brief`：已有产物就
+  换成本次预览（正文节选/门禁分/媒体）并自动打开工作台；还没有就每 5 秒看一眼，最多 5 分钟。
+  版本判据与工作台共用 `stepResultKey`（看 `updated_at|status|has_content|text_chars`）。
+* 工具面 46（不变）；locale 428 → **436** 键 zh=en；`npm run check` / `verify:bundle` 全绿。
+
+## 1.0.6（2026-11-21，右栏工作台：全文 + 门禁分层）
+
+* **工作台读全文**：此前读 `/artifacts?slim=1`（契约上就去正文），右侧栏永远只有媒体缩略图。
+  现在读唯一读模型 `/project/{id}/result?full=1`：故事=全部章节、剧本=全部场次、
+  分镜=逐场逐镜清单；正文可滚动、可一键复制，超长结构化产物如实标 truncated。
+* **门禁明细**：`gate.rows` 逐层给出 pregen / in_step / delivery 的 status/score/threshold/reasons；
+  stale 与「旧门禁无内容指纹」分开显示，不把 unchecked 显示成绿。
+* **落盘即见**：面板每 4 秒用 `brief` 轮询 `updated_at`（判据是版本，不是节选文本），
+  产物换版自动刷新；`zipx_step_result` / `zipx_watch_step` 完成时自动把右侧工作台打开到该步
+  （同一 project+step+updated_at 只开一次，会话回放不抢焦点）。
+* **模型侧同源**：`zipx_read_asset` / `zipx_artifacts` 卡片不再自己解析资产 JSON，正文来自后端
+  `step_result.full_text`；`/asset` 端点补 `text/text_chars/text_truncated`。
+* **门禁口径收口**：工具数只在 `scripts/tool-count.mjs` 写一次（44 曾被抄在四个脚本里，
+  加工具时只改一处、另外三道全红）。由此发现 `zipx_refine_targets` / `zipx_repair_list`
+  的专用卡从未注册进 toolview（运行时一直落到 GenericCard），已补。
+* 工具面 46（不变）；locale 419 → **428** 键 zh=en；`npm run check` / `verify:bundle` 全绿。
+
+## 1.0.5（2026-11-21，打磨闭环可见 + 目标步骤护栏）
+
+* 新增 `zipx_refine_targets`（权威 item_index）与 `zipx_repair_list`（repair_id / 版本链）；
+  后端补 `GET /api/v3/director/project/{id}/repair` 读入口（此前只有写动作，repair_id 没有来源）。
+* `modify` / `regenerate` 共用 `project_step_target.resolve_or_hold`：不可执行的步骤不派发
+  （skipped_by_form / not_in_chain / needs_start / undetermined），并在回执里写清动的是哪一步。
+
+## 1.0.3（2026-11-19，任务专家实例化只读视图）
+
+* 新增工具 `zipx_task_expert`：一次读回任务专家实例、契约/提示词摘要、hard+soft 验收、
+  真实运行记录（产物/门禁/成本/token）、失败记录与首轮通过率。只读，不触发生成。
+* 后端同步（W1–W10）：DLTG `plan_task_id` 与 `ExpertInstance.task_id` 对齐；
+  43 个 task type 的任务级 manifest；PromptBundle 分层/预算；GatePlan 探针/回环/soft；
+  生命周期 `compiled→bound→running→done/failed`；派生/分支任务也有真实实例。
+* 工具面 43 → **44**；系统提示词第 7 条增加“这次是谁写/按什么契约/哪一版/哪个产物/门禁/成本/为什么失败”。
+
 ## 1.0.2（2026-11-19，仓库更名为 dsh-director，地址统一）
 
 * **GitHub 仓库改名**：`Digiforge6688/zipx-dsh-plugin` → `Digiforge6688/dsh-director`（旧链接 301 重定向）。

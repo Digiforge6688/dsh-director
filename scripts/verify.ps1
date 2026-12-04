@@ -23,9 +23,17 @@ function RunNodeScript([string[]]$argv) {
   return $out
 }
 
+$script:skipped = 0
 function Step($name, [scriptblock]$body) {
   try { & $body; Write-Host ("PASS  " + $name) }
-  catch { $script:fail++; Write-Host ("FAIL  " + $name + " :: " + $_.Exception.Message) }
+  catch {
+    # 2026-11-25: a step can be genuinely un-runnable on this machine (e.g. the account has no
+    # project slot left for the throwaway E2E). That is a SKIP with a reason, not a PASS and not
+    # a plugin failure - the difference has to be visible in the acceptance line.
+    $msg = $_.Exception.Message
+    if ($msg -like "SKIP:*") { $script:skipped++; Write-Host ("SKIP  " + $name + " :: " + $msg.Substring(5)) }
+    else { $script:fail++; Write-Host ("FAIL  " + $name + " :: " + $msg) }
+  }
 }
 
 # 2026-11-13 (real machine): after a backend container restart uvicorn binds the port
@@ -96,8 +104,11 @@ Step "embedded Studio preview (one-time code -> 15-minute token)" {
   Push-Location $pkg
   try {
     $bundle = Get-Content (Join-Path $pkg "lib/client.js") -Raw
+    # 2026-11-25: the embed preview component is LegacyStudio (an iframe fed by /zipx-embed/url).
+    # The old assertion looked for "function StudioEmbed", a symbol the bundle never carried
+    # after the legacy-embed split => this step stayed red while the feature was working.
     if ($bundle -notmatch "/zipx-embed/url") { throw "client bundle never calls /zipx-embed/url" }
-    if ($bundle -notmatch "function StudioEmbed") { throw "client bundle has no StudioEmbed component" }
+    if ($bundle -notmatch "function LegacyStudio") { throw "client bundle has no LegacyStudio embed component" }
   } finally { Pop-Location }
 }
 Step "panel renders (minimal React render, no browser)" {
@@ -111,13 +122,28 @@ Step "locale files match the panel dictionary" {
 Step "bundle layer applied (dsh --dump-config)" {
   Push-Location $DshRoot
   try { $dump = & pnpm dsh --profile $Profile --dump-config 2>&1 | Out-String } finally { Pop-Location }
-  if ($dump -notmatch "@zipx/dsh-plugin") { throw "@zipx/dsh-plugin is missing from the composed tree" }
+  # 2026-11-25: the package is published as dsh-director (it was @zipx/dsh-plugin before 1.0.0).
+  if ($dump -notmatch "name: dsh-director") { throw "dsh-director is missing from the composed tree" }
   if ($dump -notmatch "zipx-tools") { throw "row zipx-tools is missing" }
 }
 Step "backend reachable and credential valid (real project state)" {
-  $tokenFile = Join-Path $env:USERPROFILE ".zipx/dialogue-token.json"
-  if (-not (Test-Path $tokenFile)) { throw "no pairing credential at $tokenFile (run scripts/pair.ts first)" }
-  $token = (Get-Content $tokenFile -Raw | ConvertFrom-Json).token
+  # 2026-11-25: resolve the credential the way the Host does (env -> pairing file -> account file).
+  # A machine whose pairing file had been migrated used to fail this step with "no pairing
+  # credential" even though a valid token existed (real case: 2026-11-23 only .migrated/.bak left).
+  $token = ""
+  if ($env:ZIPX_TOKEN) { $token = $env:ZIPX_TOKEN }
+  if (-not $token) {
+    $candidates = @()
+    if ($env:ZIPX_TOKEN_FILE) { $candidates += $env:ZIPX_TOKEN_FILE }
+    $candidates += (Join-Path $env:USERPROFILE ".zipx/dialogue-token.json")
+    $candidates += (Join-Path $env:USERPROFILE ".zipx/account-token.json")
+    foreach ($f in $candidates) {
+      if (-not (Test-Path $f)) { continue }
+      try { $t = (Get-Content $f -Raw | ConvertFrom-Json).token } catch { $t = "" }
+      if ($t) { $token = $t; break }
+    }
+  }
+  if (-not $token) { throw "no credential: set ZIPX_TOKEN (or ZIPX_TOKEN_FILE), or pair via the DSH panel / node scripts/pair.ts; looked at env + ~/.zipx/{dialogue,account}-token.json" }
   $res = Invoke-WebRequest -UseBasicParsing -TimeoutSec 15 -Uri ($Backend + "/api/v3/director/state/" + $ProjectId) -Headers @{ Authorization = ("Bearer " + $token) }
   $json = $res.Content | ConvertFrom-Json
   if (-not $json.current.step) { throw "state has no current.step" }
@@ -136,12 +162,23 @@ Step "distributable tarball" {
 }
 Step "write-path E2E on a throwaway project (creates + deletes it)" {
   Push-Location $pkg
-  try { RunNodeScript @("scripts/e2e-write.mjs") | Out-Null } finally { Pop-Location }
+  try {
+    $out = (& node scripts/e2e-write.mjs 2>&1 | Out-String)
+    $code = $LASTEXITCODE
+    if ($code -eq 3) {
+      # 取真正那行 SKIP（node 会先打一行 credential source），取不到才退回第一行
+      $line = (($out -split "`r?`n") | Where-Object { $_ -like "SKIP*" } | Select-Object -First 1)
+      if (-not $line) { $line = ($out -split "`r?`n")[0] }
+      throw ("SKIP:" + $line)
+    }
+    if ($code -ne 0) { throw ("node scripts/e2e-write.mjs -> exit " + $code + [Environment]::NewLine + $out.Trim()) }
+  } finally { Pop-Location }
 }
 Step "contract + render audit" {
   Push-Location $pkg
   try { RunNodeScript @("scripts/audit.mjs") | Out-Null } finally { Pop-Location }
 }
-if ($fail -gt 0) { Write-Host ""; Write-Host ("FAILED: " + $fail + " step(s)"); exit 1 }
 Write-Host ""
+if ($fail -gt 0) { Write-Host ("FAILED: " + $fail + " step(s)" + $(if ($skipped -gt 0) { ", " + $skipped + " skipped" } else { "" })); exit 1 }
+if ($skipped -gt 0) { Write-Host ("P0 acceptance: no failures, " + $skipped + " step(s) skipped (see SKIP lines)"); exit 0 }
 Write-Host "P0 acceptance: all green"

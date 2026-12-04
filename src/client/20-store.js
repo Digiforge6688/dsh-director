@@ -2,6 +2,9 @@
     var STORE = {
       sessionId: '', loadedFor: '', projectId: '', project: null,
       state: null, cost: null, loading: false, error: '', bound: null,
+      // 绑定行存在、但属于另一个 ZipX 账号（/session 的 other_account）。读不到项目，
+      // 但绝不能再显示"未绑定项目"——那会把账号不一致说成没绑过（2026-11-22 真机）。
+      otherAccount: false,
       // 面板按钮投递失败时的可见提示（静默失败 = 用户以为点坏了）
       notice: '',
     };
@@ -94,6 +97,7 @@
       STORE.loading = true;
       STORE.error = '';
       STORE.bound = null;
+      STORE.otherAccount = false;
       notifyStore();
       var seq = ++LOAD_SEQ;
       return call('/session/' + encodeURIComponent(sid)).then(function (res) {
@@ -101,6 +105,7 @@
         STORE.loading = false;
         if (res.ok && res.json) {
           STORE.bound = res.json;
+          STORE.otherAccount = res.json.other_account === true;
           var pid = res.json.revoked === true ? '' : String(res.json.project_id || '');
           STORE.projectId = pid;
           if (!pid) {

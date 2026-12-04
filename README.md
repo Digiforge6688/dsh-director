@@ -11,7 +11,8 @@
 - 每一类 `zipx_*` 调用有 **原生卡片**（状态/预检/批准/进度/产物/交付/四锁/成本）；
 - 付费动作走 **DSH 原生批准卡**，不再由模型自证 `confirm: true`；
 - 长任务变成 **DSH 后台任务**，完成会通知，不阻塞对话；
-- 右侧栏有 **工作台 / 产物 / 交付 / legacy Studio** 四个 Tab；
+- 右侧栏有 **工作台 / 产物 / 交付 / 资产 / 修改记录 / 知识库 / legacy Studio** 七个 Tab；
+  「工作台」显示该步**全文 + 门禁分层**，产物落盘后自动刷新到新版；
 - 设置页有 **连接 / 账号 / 积分 / 预算 / 诊断**；
 - token 存进 **DSH Credentials**，换设备/重启仍连接；项目绑定按会话持久化，**没有全局兜底**。
 
@@ -140,7 +141,7 @@ docker exec zipx-backend printenv DIALOGUE_CHANNELS
   → 批准卡：允许一次 / 拒绝
   → 后台任务：zipx-step-… · 进度在标题栏
   → 完成通知 → 产物卡：24 镜、缩略图、[看工作台]
-  → 右侧栏「工作台」：点某镜 → 详情 / 重做这一镜
+  → 右侧栏「工作台」自动打开到这一步：全文（可滚动/复制）+ 门禁分层 + 媒体
 ~~~
 
 要点：
@@ -171,7 +172,7 @@ docker exec zipx-backend printenv DIALOGUE_CHANNELS
 | 项目 Chip | `conversation.session.header.actions` |
 | 输入区状态条 | `conversation.composer.dock` |
 | 首屏入口 | `conversation.hero.options` |
-| 工具卡片 | `tool.call.toolview`（按工具名 keyed，43 个） |
+| 工具卡片 | `tool.call.toolview`（按工具名 keyed，57 个；默认 core 只注册 15 个原语，full 档才 57 个；其中 22 个有专用卡片，其余落通用卡） |
 | 右侧工作台/产物/交付 | `ctx.sidebarRightTabs` + `sidebar.right.pane.tab` + `ctx.sidebarRight.openTab` |
 | 设置页 | `settings.section` |
 | 原生批准 | `tools/pre-execute` + `ui-approval` |
@@ -189,6 +190,7 @@ docker exec zipx-backend printenv DIALOGUE_CHANNELS
 - `/zipx-status`：打开右侧工作台
 - `/zipx-doctor`：打开诊断（后端、令牌、凭据、工具数）
 - `@项目`：输入 `@` 选一个 ZipX 项目，插入引用并绑定本会话；模型看到的是 `<zipx_project id="…"/>`
+- `@镜头/场次/角色`：绑定项目后输入 `@`，从当前项目的分镜/视觉资产里选，插入 `@S1-1` / `@3 场` / `@林舟`；只读既有 stage 读模型，写动作仍走决定卡/工具。多集项目里分镜住在剧集子项目，母项目分镜为空时按 `/episodes` 顺序读取子集，标签带 `E<n>-` 前缀（如 `@E1-S1-1`），同屏可跨集选镜
 - `/skill zipx-creator`：创作纪律（先看状态、先预检、付费必确认、只陈述回执）
 
 ---

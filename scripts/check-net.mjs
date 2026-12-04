@@ -47,7 +47,7 @@ const ctx = {
     if (deps.every(name => present[name])) callback(present)
   },
 }
-await lib.apply(ctx, { baseUrl, token: 'test-token', language: 'zh' })
+await lib.apply(ctx, { baseUrl, token: 'test-token', language: 'zh', toolProfile: 'full' })
 
 const failures = []
 const check = (ok, message) => { if (!ok) failures.push(message) }
