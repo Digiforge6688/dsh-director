@@ -11,6 +11,7 @@
  * * 配置来自 cordis.yml：baseUrl / token（每用户委托 token，见 v3 §2.2）/ language。
  * * 工具输出保持结构化（JSON），render 给模型一段紧凑人话，UI 卡片留给 M2 的 present。
  */
+import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { homedir } from 'node:os'
@@ -21,6 +22,7 @@ import { fileURLToPath } from 'node:url'
 
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { buildSystemPrompt, describeTool, failureText } from './tool-surface.js'
 import {
   metaArtifacts, metaAsset, metaBind, metaConnect, metaCost, metaDelivery, metaDispatch, metaGeneric,
   metaLocks, metaOverview, metaPreview, metaProjects, metaRefineTargets, metaRepairList, metaResult,
@@ -38,7 +40,7 @@ export interface ZipxConfig {
   language?: string
   /** Headless profiles without an approval channel may opt in explicitly (never silent). */
   allowUnconfirmed?: boolean
-  /** 2026-11-23（B10）：core=15 个导演原语（默认）；full=57 个旧工具（兼容/排障）。 */
+  /** 2026-11-23（B10）：core 档只放导演原语（默认，2026-12-11 起 17 个）；full=57 个工具（兼容/排障）。 */
   toolProfile?: 'core' | 'full'
   /** 子 Agent preset 内部复用插件时置 false，避免 preset 注册递归。 */
   registerPresets?: boolean
@@ -390,6 +392,9 @@ function renderState(v: any): string {
     `当前步骤：${cur.label ?? cur.step ?? ''}（${cur.step ?? ''}）— ${cur.lifecycle ?? ''}，产出 ${cur.produced ?? '?'}/${cur.expected ?? '?'}${running}`,
     `门禁总体：${gates}${cur?.gate_stale ? '（旧判决：产物在判决之后被改过，需要重新质检）' : (cur?.gate_unverified ? '（旧门禁没有内容指纹，未确认；可重新质检）' : '')}`,
     `本轮可做：${legal}`,
+    v?.override_gate_available
+      ? `门禁未通过但用户明确要求时可放行：zipx_confirm_step(step="${cur.step ?? ''}", override_gate=true, reason="用户原话") 会弹出确认卡；确认后跳过质量门禁（四锁仍必须已签）。`
+      : '',
     v?.next_suggestion ? `建议下一步：${v.next_suggestion.label}（${v.next_suggestion.action}）` : '',
   ]
   return lines.filter(Boolean).join('\n')
@@ -1335,11 +1340,19 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
   // 默认 core；ZIPX_TOOL_PROFILE=full 才注册旧工具（兼容/排障）。
   // 收敛的是**模型能看到的工具**，不是删代码：旧工具仍可由 full 档调起。
   const toolProfile = String((config as any)?.toolProfile || process.env.ZIPX_TOOL_PROFILE || 'core').toLowerCase()
+  // 2026-12-11（ACI 审阅 v2，按真实会话证据重排 core）：
+  //   + zipx_read_asset：拆分前 103 次调用 / 0 错误；拆成 full 后归零——写稿角色是 core，
+  //     没有它就只能看 8000 字节选去重写整份产物。
+  //   + zipx_dispatch：core 原先没有任何"结构化改"的入口，带意见的改动只能走 zipx_chat，
+  //     而真实会话里 zipx_chat 的错误率 33.7%（大量"只想问状态"却被派发成付费动作）。
+  //   - zipx_project_overview：60 次 vs state 633 次；已并入 zipx_project_state(detail="full")。
+  //   - zipx_plan / zipx_approve：517 个会话里 18 / 1 次；多步巡航属 showrunner（full 档）。
   const CORE_TOOLS = new Set([
     'zipx_list_projects', 'zipx_bind_project', 'zipx_create_project',
-    'zipx_project_state', 'zipx_project_overview', 'zipx_preview_action',
+    'zipx_project_state', 'zipx_preview_action',
+    'zipx_confirm_step', 'zipx_dispatch', 'zipx_abort',
     'zipx_chat', 'zipx_brief', 'zipx_write', 'zipx_review', 'zipx_render',
-    'zipx_step_result', 'zipx_watch_step', 'zipx_plan', 'zipx_approve',
+    'zipx_read_asset', 'zipx_step_result', 'zipx_watch_step',
   ])
   const reg = (tool: any) => {
     const name = String(tool?.name || '')
@@ -1352,6 +1365,13 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
     }
     ctx.tools.register(tool)
   }
+  /**
+   * 工具说明的唯一渲染入口（见 src/tool-surface.ts）。
+   * core 档只引用 core 工具，full 档不做过滤——描述里绝不出现本档没有的工具。
+   */
+  const describe = (toolName: string) => describeTool(toolName, {
+    available: toolProfile === 'core' ? [...CORE_TOOLS] : null,
+  })
   const language = String(config?.language || 'zh')
   const baseUrl = String(config?.baseUrl || 'http://localhost:8000')
   console.log('[zipx-director] registering tools (baseUrl=' + baseUrl + ')')
@@ -1377,9 +1397,11 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
     try { return (ctx as any).get('approval') } catch { return undefined }
   }
 
-  async function estimateFor(name: string, args: any): Promise<{ credits: number | null; balance: number | null; currency: string; projectId: string; step: string }> {
+  async function estimateFor(name: string, args: any): Promise<{ credits: number | null; balance: number | null; currency: string; projectId: string; step: string; requiresHumanApproval: boolean; gateOverride: boolean; retryApproval: boolean }> {
     let projectId = String(args?.project_id || '')
     let step = String(args?.step || args?.step_type || args?.action_params?.step || '')
+    // 质量门禁显式放行必须经过人类确认，哪怕这一步本身报价为 0（管理员/免计费）。
+    const gateOverride = name === 'zipx_confirm_step' && args?.override_gate === true
     // 2026-11-17：zipx_start 没有 step 参数，旧实现让批准卡显示「费用未知」。
     // idea2video 的第一个生成步固定是 story（约 10 credits）；先给这个预估，
     // 比让用户在「不知道要花多少」的卡上点允许要好。standalone 项目若第一步不是
@@ -1388,7 +1410,32 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
     if (!projectId) {
       try { projectId = await resolveProject(args, {}) } catch { projectId = '' }
     }
-    if (!projectId) return { credits: null, balance: null, currency: 'credits', projectId: '', step }
+    if (!projectId) return { credits: null, balance: null, currency: 'credits', projectId: '', step, requiresHumanApproval: gateOverride, gateOverride, retryApproval: false }
+    // 2026-12-21：重做/修改不再扣积分（只有首次发起任务计费）。镜头级重做以单镜
+    // 报价为准（与实扣同一口径）；报价为 0 **且未用完自动重试额度**时按免费放行。
+    if (name === 'zipx_render' && String(args?.action || '') === 'render') {
+      try {
+        const rq = new URLSearchParams({ step_type: String(args?.step_type || step || '') })
+        for (const k of ['item_index', 'scene', 'shot']) {
+          if (args?.[k] !== undefined && args?.[k] !== null && args?.[k] !== '') rq.set(k, String(args[k]))
+        }
+        const quote: any = await api.get('/api/v3/director/project/' + encodeURIComponent(projectId) + '/render/quote?' + rq.toString())
+        if (quote && quote.ok !== false) {
+          const rawQ = quote.credits
+          return {
+            credits: rawQ === null || rawQ === undefined || !Number.isFinite(Number(rawQ)) ? null : Number(rawQ),
+            balance: quote.balance === null || quote.balance === undefined ? null : Number(quote.balance),
+            currency: String(quote.currency || 'credits'),
+            projectId,
+            step: String(args?.step_type || step || ''),
+            // 3 次自动重试额度用尽后，即使重做报价为 0，也必须由人点允许。
+            requiresHumanApproval: Boolean(quote.requires_human_approval),
+            gateOverride: false,
+            retryApproval: Boolean(quote.requires_human_approval),
+          }
+        }
+      } catch { /* 报价读不到就回落步骤价，不把这件事说成免费 */ }
+    }
     try {
       const q = step ? '?step=' + encodeURIComponent(step) : ''
       const cost: any = await api.get('/api/v3/director/project/' + encodeURIComponent(projectId) + '/cost' + q)
@@ -1396,21 +1443,31 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
       return {
         credits: raw === null || raw === undefined || !Number.isFinite(Number(raw)) ? null : Number(raw),
         balance: cost?.balance === null || cost?.balance === undefined ? null : Number(cost.balance),
-        currency: String(cost?.currency || 'credits'),
+      currency: String(cost?.currency || 'credits'),
         projectId,
         step,
+        requiresHumanApproval: gateOverride,
+        gateOverride,
+        retryApproval: false,
       }
     } catch {
-      return { credits: null, balance: null, currency: 'credits', projectId, step }
+      return { credits: null, balance: null, currency: 'credits', projectId, step, requiresHumanApproval: gateOverride, gateOverride, retryApproval: false }
     }
   }
 
-  function paidLine(zh: boolean, name: string, cost: { credits: number | null; balance: number | null; currency: string }): string {
+  function paidLine(zh: boolean, name: string, cost: { credits: number | null; balance: number | null; currency: string; requiresHumanApproval?: boolean; gateOverride?: boolean; retryApproval?: boolean }): string {
     const credits = cost.credits === null ? (zh ? '费用未知（后端未返回预估）' : 'cost unknown (backend returned no estimate)') : ('约 ' + cost.credits + ' ' + cost.currency)
     const balance = cost.balance === null ? '' : (zh ? '，余额 ' + cost.balance : ', balance ' + cost.balance)
+    const approvalNote = cost.retryApproval
+      ? (zh ? '该镜头已用完 3 次自动重试，本次必须人工批准。' : 'Automatic retries are exhausted; this run requires human approval.')
+      : ''
+    const gateNote = cost.gateOverride
+      ? (zh ? '本步骤质量门禁未通过；这次确认将跳过质量门禁直接推进，并记录为人工 override。'
+        : 'This step failed its quality gate; confirming advances without the quality gate and records a human override.')
+      : ''
     return zh
-      ? 'ZipX 将执行付费生成（' + name + '），' + credits + balance + '。允许后只执行一次。'
-      : 'ZipX will run a paid generation (' + name + '), ' + credits + balance + '. It runs once after you allow it.'
+      ? 'ZipX 将执行付费生成（' + name + '），' + credits + balance + '。' + approvalNote + gateNote + '允许后只执行一次。'
+      : 'ZipX will run a paid generation (' + name + '), ' + credits + balance + '. ' + approvalNote + gateNote + 'It runs once after you allow it.'
   }
 
   /**
@@ -1444,9 +1501,15 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
       ? (zh ? '费用未知（后端未返回预估）' : 'cost unknown (backend returned no estimate)')
       : ('约 ' + cost.credits + ' ' + cost.currency)
     const balance = cost.balance === null ? '' : (zh ? '，余额 ' + cost.balance : ', balance ' + cost.balance)
+    const approvalNote = cost.retryApproval
+      ? (zh ? '自动重试已用尽：本次必须人工批准' : 'Automatic retries exhausted: human approval required')
+      : ''
+    const gateNote = cost.gateOverride
+      ? (zh ? '本步骤质量门禁未通过；确认后会跳过质量门禁直接推进' : 'This step failed its quality gate; confirming advances without it')
+      : ''
     const lines = zh
-      ? ['动作：' + name, '费用：' + credits + balance, projectId ? '项目：' + projectId : '', step ? '步骤：' + step : '', '允许后只执行一次；拒绝不产生费用。']
-      : ['Action: ' + name, 'Cost: ' + credits + balance, projectId ? 'project: ' + projectId : '', step ? 'step: ' + step : '', 'It runs once after you allow it; denying costs nothing.']
+      ? ['动作：' + name, '费用：' + credits + balance, approvalNote, gateNote, projectId ? '项目：' + projectId : '', step ? '步骤：' + step : '', '允许后只执行一次；拒绝不产生费用。']
+      : ['Action: ' + name, 'Cost: ' + credits + balance, approvalNote, gateNote, projectId ? 'project: ' + projectId : '', step ? 'step: ' + step : '', 'It runs once after you allow it; denying costs nothing.']
     return lines.filter(Boolean).join(String.raw`\n`)
   }
 
@@ -1531,6 +1594,10 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
         }
       }
       const cost = await estimateFor(name, exec?.arguments || {})
+      if (cost.credits !== null && cost.credits <= 0 && !cost.requiresHumanApproval) {
+        // 0 积分不是付费动作：重做/修改不弹付费确认卡（2026-12-21 规则）。
+        return next()
+      }
       const budget = await readBudget()
       if (cost.credits !== null) {
         if (budget.per_step > 0 && cost.credits > budget.per_step) {
@@ -1678,44 +1745,70 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
 
   reg(defineTool({
     name: 'zipx_project_state',
-    description: [
-      '读取 ZipX 项目的权威状态卡：当前步骤、真实进度、门禁总体、本轮合法动作（人话）、下一步建议、最近事件。',
-      '任何关于「项目现在到哪一步了/能不能做某一步」的问题，先调用它，不要凭记忆猜。',
-    ].join(''),
+    description: describe('zipx_project_state'),
     parameters: {
-      project_id: { type: 'string', required: true, description: 'ZipX 项目 id（uuid）' },
+      project_id: { type: 'string', description: 'ZipX 项目 id（uuid）；省略=本会话绑定的项目' },
+      // 2026-12-11（D2）：zipx_project_overview 并入这里。真实会话里 state 633 次、overview 60 次，
+      // 两个工具返回同一张事实卡的不同切面——Anthropic 的原则是"少而高影响"，不是给每个端点配一个工具。
+      detail: {
+        type: 'string',
+        enum: ['summary', 'full'],
+        description: 'summary（默认）=状态卡；full=再加剧集子项目、交付简报与 14 段状态条（原 zipx_project_overview）',
+      },
     },
     output: {
       schema: { type: 'json' },
-      presentationMeta: metaState,
-      render: (_args: unknown, value: any) => [{ type: 'text', text: renderState(value) }],
+      presentationMeta: (args: any, value: any) =>
+        String(args?.detail || 'summary') === 'full' ? metaOverview(args, value) : metaState(args, value),
+      render: (args: any, value: any) => {
+        if (String(args?.detail || 'summary') !== 'full') return [{ type: 'text', text: renderState(value) }]
+        if (!value || !value.state) {
+          return [{ type: 'text', text: failureText('读不到项目总览', value, '先用 detail="summary" 确认项目存在且已绑定；仍读不到就如实告诉用户后端不可达。') }]
+        }
+        const cur = value.state.current || {}
+        const g = value.state.gates || {}
+        const lines = [
+          (value.project?.title || value.project?.id || '') + '｜当前 ' + (cur.label || cur.step || '?') + '｜门禁 ' + (g.overall || 'unchecked'),
+        ]
+        if (Array.isArray(value.episodes) && value.episodes.length) lines.push('剧集 ' + value.episodes.length + ' 个')
+        if (value.delivery && value.delivery.has_compose !== undefined) {
+          lines.push('交付：' + (value.delivery.release_ok === true ? '可以交付' : value.delivery.release_ok === false ? '还不能交付' : '未判'))
+        }
+        if (value.state.next_suggestion) lines.push('建议：' + value.state.next_suggestion.label)
+        return [{ type: 'text', text: lines.join('\n') }]
+      },
     },
-    async execute(args: { project_id: string }) {
-      return api.get(`/api/v3/director/state/${encodeURIComponent(args.project_id)}?language=${encodeURIComponent(language)}`)
+    async execute(args: { project_id?: string; detail?: string }, exec: any) {
+      const projectId = await resolveProject(args, exec)
+      if (String(args.detail || 'summary') === 'full') {
+        return api.get('/api/v3/director/project/' + encodeURIComponent(projectId) + '/overview')
+      }
+      return api.get(`/api/v3/director/state/${encodeURIComponent(projectId)}?language=${encodeURIComponent(language)}`)
     },
   }))
 
   reg(defineTool({
     name: 'zipx_preview_action',
-    description: [
-      '在真正执行前做零成本预检：这个动作现在能不能做、被哪道关卡拦、缺什么、是否付费、会影响哪些下游、有哪些替代动作。',
-      '凡是可能被拒绝的创作动作（推进/重做/修改/风格调整/开始整条流程），先 preview 再 dispatch。',
-      '返回 allowed=false 时按 reason_human 向用户解释或改参数；allowed=null 表示判不了（不是不允许）。',
-    ].join(''),
+    description: describe('zipx_preview_action'),
     parameters: {
-      project_id: { type: 'string', required: true, description: 'ZipX 项目 id（uuid）' },
+      project_id: { type: 'string', description: 'ZipX 项目 id（uuid）；省略=本会话绑定的项目' },
       action: {
         type: 'string',
         required: true,
         enum: ['advance_step', 'regenerate', 'modify', 'style_adjust', 'batch_modify', 'restart', 'pause', 'resume', 'start_workflow'],
+        description: '要预检的动作：advance_step=推进下一步；regenerate=整步重做；modify=按意见改；style_adjust=调风格；batch_modify=批量改；restart=重跑；pause/resume=暂停/继续；start_workflow=整链开工',
       },
-      action_params: { type: 'object', additionalProperties: true, description: '动作参数（如 episode/scene/shot/instruction）' },
-      message: { type: 'string', description: '用户原话（用于台账与语义判定）' },
+      action_params: {
+        type: 'object',
+        additionalProperties: true,
+        description: '动作参数，只传相关的：step（步骤 id）、episode（第几集）、scene（第几场）、shot（第几镜）、instruction（改什么）。例：{"scene":3,"shot":1,"instruction":"改成雨夜"}',
+      },
+      message: { type: 'string', description: '用户原话（逐字，用于台账与语义判定；不要改写）' },
     },
     output: {
       schema: { type: 'json' },
       presentationMeta: metaPreview,
-      render: (_args: unknown, v: any) => [{
+      render: (args: any, v: any) => [{
         type: 'text',
         text: v?.allowed === true
           // 2026-11-13（真机）：advance_step 报 paid=false，实际起跑下一步生成扣了 10 credits。
@@ -1723,12 +1816,13 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
           ? `可以执行。${v?.cost_estimate?.paid ? '这是付费动作。' : '动作本身不计费。'}${v?.cost_estimate?.note ? v.cost_estimate.note : ''}${(v?.downstream_impact ?? []).length ? `下游：${v.downstream_impact.join('、')}。` : ''}`
           : v?.allowed === null
             ? `预检失败（判不了，不是不允许）：${v?.reason ?? ''}`
-            : `不能执行：${v?.reason_human || v?.reason || ''}（关卡 ${v?.gate || ''}）`,
+            : `不能执行：${v?.reason_human || v?.reason || ''}（关卡 ${v?.gate || ''}）${v?.override_gate_available ? `。如果用户明确要求继续，可调用 zipx_confirm_step(step="${String(v?.work_state_digest?.current_step || args?.action_params?.step || '')}", override_gate=true, reason="用户原话") —— 会弹出确认卡，确认后跳过质量门禁推进。` : ''}`,
       }],
     },
-    async execute(args: { project_id: string; action: string; action_params?: Record<string, unknown>; message?: string }) {
+    async execute(args: { project_id?: string; action: string; action_params?: Record<string, unknown>; message?: string }, exec: any) {
+      const projectId = await resolveProject(args, exec)
       return api.post('/api/v3/director/preview', {
-        project_id: args.project_id,
+        project_id: projectId,
         action: args.action,
         action_params: args.action_params ?? {},
         message: args.message ?? '',
@@ -1739,15 +1833,11 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
 
   reg(defineTool({
     name: 'zipx_chat',
-    description: [
-      '把用户的一句自然语言原话交给 ZipX 导演对话系统（POST /api/v3/director/chat），走它自己的意图识别→派发→执行→回执。',
-      '这是唯一会让 ZipX 的**自然语言层**真正跑起来的入口：其余 zipx_* 工具都是结构化直呼，绕过了意图识别。',
-      '用户说了一句人话（尤其带条件/带对象/带修改意见）时用它，而不是自己拆成结构化调用。',
-    ].join(''),
+    description: describe('zipx_chat'),
     parameters: {
-      project_id: { type: 'string', required: true },
-      message: { type: 'string', required: true, description: '用户原话，逐字转交，不要改写' },
-      step: { type: 'string', description: '当前阶段 id（可选，前端当前 tab）' },
+      project_id: { type: 'string', description: 'ZipX 项目 id（uuid）；省略=本会话绑定的项目' },
+      message: { type: 'string', required: true, description: '用户原话，逐字转交，不要改写、不要补全' },
+      step: { type: 'string', description: '当前阶段 id（可选；前端当前 tab，用于消歧）' },
     },
     output: {
       schema: { type: 'json' },
@@ -1756,9 +1846,10 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
         text: `意图 ${v?.intent_type ?? '?'}｜动作 ${(Array.isArray(v?.actions) ? v.actions.length : 0)} 个｜回执：${String(v?.reply ?? '').slice(0, 400)}`,
       }],
     },
-    async execute(args: { project_id: string; message: string; step?: string }) {
+    async execute(args: { project_id?: string; message: string; step?: string }, exec: any) {
+      const projectId = await resolveProject(args, exec)
       return api.post('/api/v3/director/chat', {
-        project_id: args.project_id,
+        project_id: projectId,
         message: args.message,
         step: args.step ?? '',
         locale: language,
@@ -1772,13 +1863,9 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
     // 分类错了就变成"改成了别的东西"。这里补上**结构化**写入口：同一个唯一派发口
     // (/dispatch)，动作与参数原样交出，不经过自然语言层。
     name: 'zipx_dispatch',
-    description: [
-      '结构化写入口：把 action + 参数直接交给 ZipX 的唯一派发口（/dispatch），走它的判决链→执行→回执，不经过自然语言分类。',
-      '用于「修改当前这一步」（modify）、「调整风格」（style_adjust）、「批量修改」（batch_modify）、「重跑」（restart）这些没有专用工具的写动作；能用 zipx_regenerate_item 定点改一项就不要整步来。',
-      '这些动作都会真的花钱：DSH 原生批准卡会让用户确认；confirm 参数仅为兼容保留，插件层不再信任它。',
-    ].join(''),
+    description: describe('zipx_dispatch'),
     parameters: {
-      project_id: { type: 'string', required: true },
+      project_id: { type: 'string', description: 'ZipX 项目 id（uuid）；省略=本会话绑定的项目' },
       action: {
         type: 'string',
         required: true,
@@ -1787,6 +1874,7 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
       instruction: { type: 'string', description: '用户的要求/意见（原话最好，不要改写）' },
       action_params: { type: 'object', additionalProperties: true, description: '动作参数（如 scene/shot/style/scope）' },
       confirm: { type: 'boolean', description: '兼容字段：付费确认已改由 DSH 原生批准卡负责' },
+      idempotency_key: { type: 'string', description: '可选幂等键；不传则由本次调用自动生成（付费派发必需）' },
     },
     output: {
       schema: { type: 'json' },
@@ -1804,12 +1892,14 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
         }]
       },
     },
-    async execute(args: { project_id: string; action: string; instruction?: string; action_params?: Record<string, unknown>; confirm?: boolean }) {
+    async execute(args: { project_id?: string; action: string; instruction?: string; action_params?: Record<string, unknown>; confirm?: boolean; idempotency_key?: string }, exec: any) {
+      const projectId = await resolveProject(args, exec)
       return api.post('/api/v3/director/dispatch', {
-        project_id: args.project_id,
+        project_id: projectId,
         action: args.action,
         action_params: args.action_params ?? {},
         message: String(args.instruction ?? ''),
+        idempotency_key: String(args.idempotency_key || randomUUID()),
         // The human already allowed this exact call through the approval card; the
         // backend still needs its own confirm flag, but the model's boolean is no longer the gate.
         confirm: true,
@@ -1838,10 +1928,12 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
 
   reg(defineTool({
     name: 'zipx_confirm_step',
-    description: '确认**当前**步骤的产出并起跑下一步生成（= 推进工作流）。只对当前步骤有效：传别的步骤会 409 step_mismatch（不会假报「已确认」）。直接调后端 confirm_step，不经过对话系统。**会花钱**：确认本身不计费，但它会起跑下一步的生成（实测文本步骤扣 10 credits，其余步骤按实际用量）；下一步是链尾时只收尾、不生成。',
+    description: describe('zipx_confirm_step'),
     parameters: {
-      project_id: { type: 'string', required: true },
-      step: { type: 'string', required: true, description: '要确认的步骤 id（如 story/plot_analysis/script/…）' },
+      project_id: { type: 'string', description: 'ZipX 项目 id（uuid）；省略=本会话绑定的项目' },
+      step: { type: 'string', required: true, description: '要确认的步骤 id，必须等于当前步骤（story/script/storyboard_design/…）；传别的步骤会 409 step_mismatch' },
+      override_gate: { type: 'boolean', description: '仅当用户明确要求“即使当前步骤质量门禁未通过也推进到下一步”时置 true。会触发 DSH 批准卡/一次性确认卡；不是模型自证。未获确认会被拒绝。' },
+      reason: { type: 'string', description: '用户原话或确认原因（写入质量观测，不替代批准卡）' },
     },
     output: {
       schema: { type: 'json' },
@@ -1852,23 +1944,32 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
       render: (_a: unknown, v: any) => [{
         type: 'text',
         text: v?.advanced === true
-          ? `已确认推进：当前步骤 ${v?.current_step ?? '?'}`
+          ? `已确认推进：当前步骤 ${v?.current_step ?? '?'}${v?.override_gate ? '（已按用户确认跳过质量门禁）' : ''}`
           : v?.advanced === false
             ? `**没有推进**（仍停在 ${v?.current_step ?? '?'} / ${v?.lifecycle ?? '?'}）：${v?.reason ?? '后台没有把这一步推出去'}`
-            : '确认已受理（后台执行）。是否真的推进，用 zipx_watch_step 看真实状态；下一步跑完后调 zipx_step_result 看产物。',
+            : `确认已受理（后台执行）${v?.override_gate ? '（已请求跳过质量门禁）' : ''}。是否真的推进，用 zipx_watch_step 看真实状态；下一步跑完后调 zipx_step_result 看产物。`,
       }],
     },
-    async execute(args: { project_id: string; step: string }) {
-      const ack = await api.post(`/api/v3/director/project/${encodeURIComponent(args.project_id)}/steps/${encodeURIComponent(args.step)}/confirm`, {})
+    async execute(args: { project_id?: string; step: string; override_gate?: boolean; reason?: string }, exec: any) {
+      const projectId = await resolveProject(args, exec)
+      // 后端 v3 confirm 明确要求 confirm=true；此前这里发 {} 会直接 409
+      // confirm_required。批准卡是 DSH 提供的人类确认，body 的 confirm 是服务端契约。
+      const body: Record<string, unknown> = { confirm: true }
+      if (args.override_gate === true) {
+        body.override_gate = true
+        body.override_reason = String(args.reason || '')
+      }
+      const ack = await api.post(`/api/v3/director/project/${encodeURIComponent(projectId)}/steps/${encodeURIComponent(args.step)}/confirm`, body)
       return {
         advanced: null,
         dispatched: true,
         state: 'accepted',
         ack,
-        project_id: args.project_id,
+        project_id: projectId,
         step: args.step,
         current_step: args.step,
         lifecycle: 'accepted',
+        override_gate: args.override_gate === true,
         note: '确认端点已受理；后台若被门禁/交付检查拦下不会推进。用 zipx_watch_step 看真实状态，不要凭这句话说"已完成"。',
       }
     },
@@ -2024,6 +2125,7 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
       if (last && report && exec?.agent?.inject) {
         try {
           exec.agent.inject({
+            id: randomUUID(),
             role: 'user',
             content: [{ type: 'text', text: 'ZipX 任务报告：' + JSON.stringify(report) }],
             source: { kind: 'zipx-report' },
@@ -2036,16 +2138,10 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
 
   reg(defineTool({
     name: 'zipx_watch_step',
-    description: [
-      '盯住某个步骤直到真实状态变化（不读旧对话表，直接读 ZipX 后端 WorkState 事实）。',
-      '默认启动 DSH 后台任务并立即返回 job id：进度在标题栏任务列表里，完成会通知模型，不阻塞对话。',
-      '完成时会**自动把结果回注进对话**（摘要/门禁分/正文节选/媒体数），不需要再轮询；要卡片和播放媒体再调 zipx_step_result。',
-      '终态：当前步骤已不是该步（= 已推进）／该步 is_complete／lifecycle=awaiting_confirm（等待确认）／lifecycle 失败。',
-      '没有 jobs 服务的 profile 会退回阻塞等待（如实说明）。',
-    ].join(''),
+    description: describe('zipx_watch_step'),
     parameters: {
-      project_id: { type: 'string', required: true },
-      step: { type: 'string', required: true, description: '正在执行的步骤 id' },
+      project_id: { type: 'string', description: 'ZipX 项目 id（uuid）；省略=本会话绑定的项目' },
+      step: { type: 'string', required: true, description: '正在执行的步骤 id（与派发时同一个）' },
       max_seconds: { type: 'integer', description: '最长等待秒数，默认 1800（30 分钟）；长步骤可显式加长' },
     },
     output: {
@@ -2073,8 +2169,8 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
         }]
       },
     },
-    async execute(args: { project_id: string; step: string; max_seconds?: number }, exec: any) {
-      const projectId = String(args.project_id)
+    async execute(args: { project_id?: string; step: string; max_seconds?: number }, exec: any) {
+      const projectId = await resolveProject(args, exec)
       const step = String(args.step)
       const maxSeconds = Number(args.max_seconds ?? 1800)
       const jobs = (() => { try { return (ctx as any).get('jobs') } catch { return undefined } })()
@@ -2150,11 +2246,7 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
 
   reg(defineTool({
     name: 'zipx_abort',
-    description: [
-      '中止当前步骤的生成任务（用户说「停下/别做了/取消」时用）。',
-      '复用 ZipX 既有的 abort 实现：置中止标志、强制释放执行锁、把项目状态置 failed、写活动日志。',
-      '诚实边界：已经发出的付费调用可能仍会完成，但后续步骤不会再继续；返回值是「已登记中止」，不是「已退回积分」。',
-    ].join(''),
+    description: describe('zipx_abort'),
     parameters: {
       project_id: { type: 'string', description: 'ZipX 项目 id（省略=本会话绑定的项目）' },
       reason: { type: 'string', description: '中止原因（写入审计，可选）' },
@@ -2166,7 +2258,7 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
         type: 'text',
         text: v?.aborted
           ? '已登记中止：' + (v?.step || '') + '。已发出的付费调用可能仍会完成，但后续步骤不会再继续。'
-          : '中止没有生效：' + String(v?.message ?? v?.reason ?? JSON.stringify(v).slice(0, 160)),
+          : failureText('中止没有生效', v, '先 zipx_project_state 看当前是否真的在生成；没有在跑时中止会如实返回未生效。')
       }],
     },
     async execute(args: { project_id?: string; reason?: string }, exec: any) {
@@ -2236,9 +2328,9 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
 
   reg(defineTool({
     name: 'zipx_read_asset',
-    description: '读取某一步产物正文（剧本/创意简报/故事等），按创作者意图打磨时用它看具体内容，而不是只看门禁分数。内容可能很长，render 只给摘要。',
+    description: describe('zipx_read_asset'),
     parameters: {
-      project_id: { type: 'string', required: true },
+      project_id: { type: 'string', description: 'ZipX 项目 id（uuid）；省略=本会话绑定的项目' },
       step: { type: 'string', required: true, description: '步骤 id，如 story/script/campaign_brief/episode_design' },
       max_chars: { type: 'integer', description: '正文显示上限（默认 12000，最大 40000；故事全文约 1.6 万字符）' },
     },
@@ -2258,8 +2350,9 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
         return [{ type: 'text', text: `${v?.step ?? ''} 产物（${v?.raw_len ?? '?'} 字符${note}）：\n` + body.slice(0, limit) }]
       },
     },
-    async execute(args: { project_id: string; step: string }) {
-      return api.get(`/api/v3/director/asset/${encodeURIComponent(args.project_id)}?step=${encodeURIComponent(args.step)}`)
+    async execute(args: { project_id?: string; step: string }, exec: any) {
+      const projectId = await resolveProject(args, exec)
+      return api.get(`/api/v3/director/asset/${encodeURIComponent(projectId)}?step=${encodeURIComponent(args.step)}`)
     },
   }))
 
@@ -2428,6 +2521,7 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
       const agent = exec && exec.agent
       if (!agent || typeof agent.inject !== 'function') return
       agent.inject({
+        id: randomUUID(),
         role: 'user',
         content: [{ type: 'text', text }],
         source: { kind: 'zipx-step-result' },
@@ -2451,7 +2545,10 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
     const explicit = String((args && args.project_id) || '')
     const key = keyOf(exec)
     if (explicit) {
-      if (key) sessionBindings.set(key, explicit)
+      // 显式 project_id 是一次性覆盖，不改变本会话的默认绑定；只有
+      // zipx_bind_project / zipx_create_project 才能改默认项目。
+      // 2026-12-24 真机：zipx_step_result(project_id=另一个项目) 把后续
+      // 无 project_id 的调用带到了另一个项目，已用 check-host 固化回归。
       return explicit
     }
     if (!key) throw new Error(noProjectHint())
@@ -2514,10 +2611,15 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
         })
       }
       const moved = last?.project?.current_step !== step
-      const done = Boolean(cur?.is_complete)
+      // ⚠️ 2026-12-07（E2E 声音→合成真机）：重新生成时**旧产物仍带着 is_complete=true**，
+      // 而当前步骤已经被后台锁住 / lifecycle=running。此时把 is_complete 当终态，
+      // 第一次轮询就报"完成"——真机声音设计派发 1 秒后 watch 返回 1/1，后台其实刚开跑。
+      // 判据：只有"没有被后台锁住、也不在 running"时，is_complete 才代表这一版做完了。
+      const inFlight = Boolean(cur?.is_locked) || String(cur?.lifecycle ?? '') === 'running'
+      const done = Boolean(cur?.is_complete) && !inFlight
       // story/script 等步骤的终态是 awaiting_confirm，而 is_complete 仍为 false；
       // 只认 is_complete 会让 watch 一直等到超时（真机：故事完成后又白等 30 分钟）。
-      const awaiting = ['awaiting_confirm', 'awaiting_confirmation', 'waiting_confirmation'].includes(String(cur?.lifecycle ?? ''))
+      const awaiting = ['awaiting_confirm', 'awaiting_confirmation', 'waiting_confirmation'].includes(String(cur?.lifecycle ?? '')) && !inFlight
       if (moved || done || awaiting) break
       if (isFailed && (failedAfterBaseline || progressed || sawLock)) break
       if (baselineFailed && !sawLock && !progressed && Date.now() - startedAt > 45000) break
@@ -2527,8 +2629,10 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
     const runDetected = sawLock || progressed || failedAfterBaseline
     const timedOut = Date.now() >= deadline
     const failedNow = ['failed', 'processing_failed'].includes(String(cur?.lifecycle ?? ''))
-    const awaitingNow = ['awaiting_confirm', 'awaiting_confirmation', 'waiting_confirmation'].includes(String(cur?.lifecycle ?? ''))
-    const finished = !timedOut && (Boolean(cur?.is_complete) || last?.project?.current_step !== step || failedNow || awaitingNow)
+    const inFlightNow = Boolean(cur?.is_locked) || String(cur?.lifecycle ?? '') === 'running'
+    const awaitingNow = !inFlightNow && ['awaiting_confirm', 'awaiting_confirmation', 'waiting_confirmation'].includes(String(cur?.lifecycle ?? ''))
+    const doneNow = Boolean(cur?.is_complete) && !inFlightNow
+    const finished = !timedOut && (doneNow || last?.project?.current_step !== step || failedNow || awaitingNow)
     // 2026-11-17：完成通知只有 WorkState 时，用户看不到"生成了什么"。终态时顺手取一步
     // 预览（正文节选 + 前 2 个媒体 + 门禁），让回执自己带上结果，而不是只报 1/1。
     let preview: any = null
@@ -2569,7 +2673,7 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
       legal_actions: last?.legal_actions_human ?? [],
       failed_before_dispatch: baselineFailed,
       new_run_detected: runDetected,
-      is_done: (Boolean(cur?.is_complete) || awaitingNow) && !timedOut,
+      is_done: (doneNow || awaitingNow) && !timedOut,
       preview,
       note: !runDetected && baselineFailed && Boolean(cur?.is_complete) === false
         ? '该步骤在本次派发之前就已经是 failed，等待期间没有观察到新的执行迹象（未加锁、产出数未变）——不能据此断定这次派发失败。'
@@ -2621,7 +2725,7 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
 
   reg(defineTool({
     name: 'zipx_list_projects',
-    description: '列出当前账号的 ZipX 项目库（标题、当前步骤、门禁三态、更新时间），支持搜索与分页。用户问「我有哪些项目/哪部片子卡住了」时用它，不要凭记忆答。',
+    description: describe('zipx_list_projects'),
     parameters: {
       page: { type: 'number', description: '页码，默认 1' },
       page_size: { type: 'number', description: '每页条数，默认 20，上限 100' },
@@ -2634,7 +2738,7 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
       presentationMeta: metaProjects,
       render: (_a: unknown, v: any) => {
         const items = (v && v.items) || []
-        if (!items.length) return [{ type: 'text', text: '项目库是空的，或读不到（' + JSON.stringify(v).slice(0, 160) + '）' }]
+        if (!items.length) return [{ type: 'text', text: failureText('项目库读不到或为空', v, '确认 ZipX 后端已连接（设置里的连接状态）；确实没有项目时用 zipx_create_project 新建。') }]
         const gateText: any = { pass: '通过', warn: '有警告', fail: '未通过', unchecked: '未检查', unknown: '未知' }
         const lines = ['共 ' + (v.total || items.length) + ' 个项目（第 ' + (v.page || 1) + ' 页）']
         for (const it of items) {
@@ -2657,7 +2761,7 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
 
   reg(defineTool({
     name: 'zipx_create_project',
-    description: '新建一个 ZipX 项目（只建，不开工、不花钱；走 /api/v3/director/setup）。返回 project_id 后建议调用 zipx_bind_project 绑到本会话。**initial_content 必填**：故事步骤只读 project.input_prompt，不读 title/genre/蓝图；不传就会按「请创作一个有趣的故事」的占位提示生成跑题故事（2026-11-17 真机：科幻政治惊悚被写成乡村染坊悬疑）。mode 决定工作流：idea=创意→视频、novel=小说原文→视频、script=剧本→视频（script 不重复生成故事）。',
+    description: describe('zipx_create_project'),
     parameters: {
       title: { type: 'string', required: true, description: '项目标题' },
       genre: { type: 'string', required: true, description: '题材，如 悬疑/科幻/都市' },
@@ -2683,7 +2787,7 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
     },
     output: {
       schema: { type: 'json' },
-      render: (_a: unknown, v: any) => [{ type: 'text', text: v && v.project_id ? ('已创建：' + v.project_id + '（还没有开工，要开始创作请说「开始做第一步」）') : ('建项目失败：' + JSON.stringify(v).slice(0, 200)) }],
+      render: (_a: unknown, v: any) => [{ type: 'text', text: v && v.project_id ? ('已创建：' + v.project_id + '（还没有开工，要开始创作请说「开始做第一步」）') : failureText('建项目失败', v, '检查 title/genre/initial_content 是否齐全；initial_content 必填（故事只读它）。') }],
     },
     async execute(args: any, exec: any) {
       const initialContent = String(args.initial_content || '').trim()
@@ -2774,20 +2878,20 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
 
   reg(defineTool({
     name: 'zipx_bind_project',
-    description: '把某个 ZipX 项目绑定到当前 DSH 会话：之后所有 zipx_* 工具都可以省略 project_id。绑定同时写进 ZipX（external_sessions），换会话不丢。绑定即进入「ZipX 导演」身份（返回的说明就是本会话的工作纪律）。',
+    description: describe('zipx_bind_project'),
     parameters: { project_id: { type: 'string', required: true, description: '要绑定的项目 id（uuid）' } },
     output: {
       schema: { type: 'json' },
       presentationMeta: metaBind,
       render: (_a: unknown, v: any) => {
-        if (!(v && v.project_id)) return [{ type: 'text', text: '绑定失败：' + JSON.stringify(v).slice(0, 200) }]
+        if (!(v && v.project_id)) return [{ type: 'text', text: failureText('绑定失败', v, '先 zipx_list_projects 取一个真实项目 id 再绑定；不要编造 id。') }]
         // 2026-11-16：绑定这一次是**唯一**能把导演身份交出去的时机（DSH 的 preset 不随
         // 第三方插件分发），所以纪律必须写在这里 —— 工具结果是模型看得见的一等输入。
         const role = [
           '已绑定到本会话：' + v.project_id + (v.rebound ? '（改绑）' : ''),
           '',
           '你现在以 ZipX 导演身份工作，纪律如下：',
-          '1. 先读事实：zipx_project_state（必要时 zipx_project_overview）看项目到哪一步、门禁三态、下一步建议；不要凭记忆回答。',
+          '1. 先读事实：zipx_project_state 看项目到哪一步、门禁三态、下一步建议（整部片几集/能否交付用 detail="full"）；不要凭记忆回答。',
           '2. 任何创作动作（推进/重做/修改/调风格/开工）先 zipx_preview_action；allowed=false 就按 reason_human 解释，allowed=null 是「判不了」，不是「不允许」。',
           '3. 付费动作（confirm / regenerate / regenerate_item / resume / start / start_episode）先说清做什么、大概多少钱（zipx_cost），用户同意后再调用。',
           '4. 一次只做一个写动作（多镜修改拆成多轮）；派发后只说「已派发」，完成与否用 zipx_watch_step 确认。用户说「停下/别做了」时调用 zipx_abort；取消后台任务也会请求后端中止。',
@@ -3038,33 +3142,6 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
   }))
 
   reg(defineTool({
-    name: 'zipx_project_overview',
-    description: '一次拿齐项目总览：状态 + 门禁 + 剧集子项目 + 交付简报。比分开调 state/episodes/delivery 更省一轮。project_id 省略时用本会话绑定的项目。',
-    parameters: { project_id: { type: 'string', description: 'ZipX 项目 id（省略=本会话绑定的项目）' } },
-    output: {
-      schema: { type: 'json' },
-      presentationMeta: metaOverview,
-      render: (_a: unknown, v: any) => {
-        if (!v || !v.state) return [{ type: 'text', text: '读不到总览：' + JSON.stringify(v).slice(0, 200) }]
-        const cur = v.state.current || {}
-        const g = v.state.gates || {}
-        const lines = [
-          (v.project?.title || v.project?.id || '') + '｜当前 ' + (cur.label || cur.step || '?') + '｜门禁 ' + (g.overall || 'unchecked'),
-        ]
-        if (Array.isArray(v.episodes) && v.episodes.length) lines.push('剧集 ' + v.episodes.length + ' 个')
-        if (v.delivery && v.delivery.has_compose !== undefined) lines.push('交付：' + (v.delivery.release_ok === true ? '可以交付' : v.delivery.release_ok === false ? '还不能交付' : '未判'))
-        if (v.state.next_suggestion) lines.push('建议：' + v.state.next_suggestion.label)
-        return [{ type: 'text', text: lines.join('\n') }]
-      },
-    },
-    async execute(args: any, exec: any) {
-      const id = await resolveProject(args, exec)
-      if (!id) throw new Error(noProjectHint())
-      return api.get('/api/v3/director/project/' + encodeURIComponent(id) + '/overview')
-    },
-  }))
-
-  reg(defineTool({
     name: 'zipx_artifacts',
     description: '列某一步的产物（slim：去正文、只留摘要与媒体签名 URL）。看关键帧/成片缩略图时用它；要正文用 zipx_read_asset。project_id 省略=本会话绑定的项目。',
     parameters: {
@@ -3104,17 +3181,12 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
     // 只有 WorkState（"story · running · 1/1"），没有正文/产物指针/媒体 URL。这个工具是
     // 「一步的产物长什么样」的唯一读入口：正文节选 + 计数 + 可播媒体 + 门禁，一张卡渲染。
     name: 'zipx_step_result',
-    description: [
-      '读某一步的**产物预览**：正文节选（故事/剧本/钩子）、计数（章/场/镜/条）、可播媒体（关键帧/视频）、这一步的门禁。',
-      '任何一次生成结束（zipx_watch_step 到终态，或 state 显示 is_complete）都要调用它，把摘要和正文节选贴给用户；只说「已完成」不算交付。',
-      '卡片会渲染正文节选与图片/视频；contracts 会列出本步的覆盖/编织回执（warn 不等于 fail）。',
-      '要完整正文用 zipx_read_asset，要全部媒体清单用 zipx_artifacts。',
-    ].join(''),
+    description: describe('zipx_step_result'),
     parameters: {
       project_id: { type: 'string', description: 'ZipX 项目 id（省略=本会话绑定的项目）' },
-      step: { type: 'string', required: true, description: '步骤 id，如 story/script/keyframes/shots_hitl/compose' },
-      max_chars: { type: 'integer', description: '正文节选上限（默认 900，最大 8000）' },
-      max_media: { type: 'integer', description: '媒体数量上限（默认 6，最大 12）' },
+      step: { type: 'string', required: true, description: '步骤 id，如 story / script / keyframes / shots_hitl / compose（与 zipx_brief 同一个）' },
+      max_chars: { type: 'integer', description: '正文节选上限，默认 900、最大 8000；截断会标 truncated' },
+      max_media: { type: 'integer', description: '媒体数量上限，默认 6、最大 12（媒体总数看 media_total）' },
     },
     output: {
       schema: { type: 'json' },
@@ -3474,23 +3546,19 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
 
   reg(defineTool({
     name: 'zipx_brief',
-    description: [
-      '读某一步的 ExpertBrief：这次由谁写、按什么契约（must/must_not/target/上游版本）、',
-      '专家系统提示词、验收标准、当前产物版本（写回要用的 base_version）。',
-      '**只读、无副作用**；与后端专家消费的是同一份契约，digest 一致。写之前必须先读它。',
-    ].join(''),
+    description: describe('zipx_brief'),
     parameters: {
       project_id: { type: 'string', description: 'ZipX 项目 id（省略=本会话绑定的项目）' },
-      step: { type: 'string', required: true, description: '步骤 id，如 story/script/storyboard_design' },
+      step: { type: 'string', required: true, description: '步骤 id，如 story / script / storyboard_design / keyframes / shots_hitl' },
       task_id: { type: 'string', description: '任务 id（可选；不同任务档的验收可能不同）' },
-      instruction: { type: 'string', description: '本次指令（可选；会进契约 digest）' },
-      scope: { type: 'string', description: '只取某个坐标的层，如 episode:2 / scene:5 / shot:3（可选）' },
-      variant: { type: 'string', description: 'full | compact | review | visual（默认 full；只删层，不删契约/验收）' },
+      instruction: { type: 'string', description: '本次指令（可选；会进契约 digest，写回时要带同一个 digest）' },
+      scope: { type: 'string', description: '只看一个坐标的层：episode:2（第 2 集）/ scene:5（第 5 场）/ shot:3（第 3 镜）；不传=项目级全量' },
+      variant: { type: 'string', enum: ['full', 'compact', 'review', 'visual'], description: 'full（默认，含提示词全文）/ compact（只留契约与验收，省 token，先看这个）/ review（含验收明细）/ visual（只留视觉层）' },
     },
     output: {
       schema: { type: 'json' },
       render: (_a: unknown, v: any) => {
-        if (!v || v.ok !== true) return [{ type: 'text', text: '没有可用的 brief：' + String(v?.reason || '') + ' ' + String(v?.message_zh || '') }]
+        if (!v || v.ok !== true) return [{ type: 'text', text: failureText('没有可用的 brief', v, '先 zipx_project_state 确认这一步在当前链上；本形态跳过的步骤没有 brief。') }]
         const c = v.contract || {}
         const a = v.acceptance || {}
         const lines = [
@@ -3523,24 +3591,20 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
 
   reg(defineTool({
     name: 'zipx_write',
-    description: [
-      '把 DSH 写好的某一步产物写回 ZipX（免费）：版本链记 author=dsh，旧门禁标 stale，下游标旧。',
-      '必须带 base_version（来自 zipx_brief；没有就 409，防止覆盖别人刚写的那一版）与 brief_digest。',
-      'content 可以是结构体；纯文本用 text（story 会写成 story_text，script 写成 content）。',
-    ].join(''),
+    description: describe('zipx_write'),
     parameters: {
       project_id: { type: 'string', description: 'ZipX 项目 id（省略=本会话绑定的项目）' },
       step: { type: 'string', required: true, description: '步骤 id（如 story/script）' },
-      text: { type: 'string', description: '纯文本正文（与 content 二选一）' },
-      content: { type: 'object', additionalProperties: true, description: '结构化产物（与 text 二选一）' },
-      base_version: { type: 'integer', description: '当前版本号（来自 zipx_brief.base_version.version；首次可 0）' },
-      brief_digest: { type: 'string', description: '来自 zipx_brief.digest；变了会 409' },
+      text: { type: 'string', description: '纯文本正文（与 content 严格二选一；story 写成 story_text，script 写成 content）' },
+      content: { type: 'object', additionalProperties: true, description: '结构化产物（与 text 严格二选一；分镜/剪辑等有结构的步骤用它）' },
+      base_version: { type: 'integer', description: '来自 zipx_brief.base_version.version；这一步已有版本时必须传（否则 409），首次写传 0' },
+      brief_digest: { type: 'string', description: '来自 zipx_brief.digest；契约/上游变了会 409，此时重读 brief 再写' },
       instruction: { type: 'string', description: '这次写的意图（写入事件，便于回溯）' },
     },
     output: {
       schema: { type: 'json' },
       render: (_a: unknown, v: any) => {
-        if (!v || v.ok !== true) return [{ type: 'text', text: '写回失败：' + JSON.stringify(v).slice(0, 300) }]
+        if (!v || v.ok !== true) return [{ type: 'text', text: failureText('写回失败', v, '重读 zipx_brief 取新的 base_version 与 digest 再写；不要用旧的 base_version 重试。') }]
         if (v.shadow === true || v.applied === false) return [{ type: 'text', text: '影子模式：稿子没有落库（' + v.step + '，' + (v.chars ?? 0) + ' 字符；本会写成 v' + (v.would_version ?? '?') + '）。资产与版本未改；要真正写回请把 DSH_AUTHORING 设为 on。' }]
         return [{ type: 'text', text: '已写回 ' + v.step + '（v' + (v.version ?? '?') + '，' + (v.chars ?? 0) + ' 字符，author=' + v.author + '）。旧门禁已标旧；要结论请 zipx_review / zipx_run_gate。' + (Array.isArray(v.downstream_stale) && v.downstream_stale.length ? '下游将标旧：' + v.downstream_stale.slice(0, 8).join('、') : '') }]
       },
@@ -3549,12 +3613,18 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
       const id = await resolveProject(args, exec)
       if (!id) throw new Error(noProjectHint())
       const step = String(args.step || '')
-      let content: any = args.content
-      if (content === undefined || content === null) {
-        const text = String(args.text || '')
-        if (!text.trim()) throw new Error('要给 text 或 content（空产物不算写完）')
-        content = step === 'story' ? { story_text: text } : step === 'script' ? { content: text } : { text }
+      if (!step.trim()) throw new Error('zipx_write 需要 step（这一步的步骤 id，如 story / script / storyboard_design）。')
+      const hasText = typeof args.text === 'string' && args.text.trim() !== ''
+      const hasContent = args.content !== undefined && args.content !== null
+      // Anthropic「用严格数据模型消除歧义」：二选一必须在工具层拒绝，而不是让
+      // content 静默覆盖 text（模型会以为两个都写进去了）。
+      if (hasText && hasContent) {
+        throw new Error('zipx_write 的 text 与 content 只能二选一：纯文本传 text，结构化产物传 content。两者都传会被拒绝。')
       }
+      if (!hasText && !hasContent) {
+        throw new Error('zipx_write 需要 text 或 content（空产物不算写完）。先 zipx_brief 读契约，再写正文。')
+      }
+      let content: any = hasContent ? args.content : (step === 'story' ? { story_text: String(args.text) } : step === 'script' ? { content: String(args.text) } : { text: String(args.text) })
       const body: any = { content }
       if (args.base_version !== undefined && args.base_version !== null) body.base_version = Number(args.base_version)
       if (args.brief_digest) body.brief_digest = String(args.brief_digest)
@@ -3565,18 +3635,15 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
 
   reg(defineTool({
     name: 'zipx_review',
-    description: [
-      '只读评审某一步：确定性契约 + 最近门禁（四态：pass/fail/warn/unchecked/not_applicable）。',
-      '不调用判官、不改变交付判决、不产生费用；要正式判决用 zipx_run_gate。',
-    ].join(''),
+    description: describe('zipx_review'),
     parameters: {
       project_id: { type: 'string', description: 'ZipX 项目 id（省略=本会话绑定的项目）' },
-      step: { type: 'string', required: true },
+      step: { type: 'string', required: true, description: '步骤 id，如 story / script / storyboard_design / keyframes / shots_hitl / compose' },
     },
     output: {
       schema: { type: 'json' },
       render: (_a: unknown, v: any) => {
-        if (!v || v.ok !== true) return [{ type: 'text', text: '评审不可用：' + String(v?.reason || '') }]
+        if (!v || v.ok !== true) return [{ type: 'text', text: failureText('评审读不到', v, '先 zipx_project_state 看这一步是否有产物；没有产物时不存在门禁判决。') }]
         const lines = [v.step + '：' + v.status + (v.critical ? '（有 critical）' : '')]
         const fails = Array.isArray(v.failures) ? v.failures : []
         const na = Array.isArray(v.not_applicable) ? v.not_applicable : []
@@ -3624,14 +3691,11 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
 
   reg(defineTool({
     name: 'zipx_plan',
-    description: [
-      '读当前创作计划，或零成本提议一份新计划（任务/预算/付费检查点/理由）。',
-      '提议不生成、不扣费；批准用 zipx_approve。',
-    ].join(''),
+    description: describe('zipx_plan'),
     parameters: {
       project_id: { type: 'string', description: 'ZipX 项目 id（省略=本会话绑定的项目）' },
-      action: { type: 'string', enum: ['read', 'propose'] },
-      instruction: { type: 'string', description: '用户对该计划的意图（原话最好）' },
+      action: { type: 'string', enum: ['read', 'propose'], description: 'read（默认，读当前计划）/ propose（零成本提议一份新计划，不生成、不扣费）' },
+      instruction: { type: 'string', description: '用户对这份计划的意图（原话最好；propose 时用来定任务范围）' },
       form: { type: 'string', description: '形态（可选；不传由 CreativeSpec 决定）' },
       budget: { type: 'object', additionalProperties: true, description: '预算 {max_credits/max_loops…}' },
       allow_paid_auto: { type: 'boolean', description: '是否允许跨过付费检查点（默认 false）' },
@@ -3640,7 +3704,7 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
       schema: { type: 'json' },
       render: (_a: unknown, v: any) => {
         const plan = v?.plan || v
-        if (!plan) return [{ type: 'text', text: '没有计划：' + JSON.stringify(v).slice(0, 240) }]
+        if (!plan) return [{ type: 'text', text: failureText('没有计划', v, '用 action="propose" 提议一份（零成本、不生成），再让用户决定是否批准。') }]
         const tasks = Array.isArray(plan.tasks) ? plan.tasks : []
         const paid = tasks.filter((t: any) => t.paid)
         const lines = [
@@ -3668,20 +3732,17 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
 
   reg(defineTool({
     name: 'zipx_approve',
-    description: [
-      '批准计划（只授权计划本身，不自动授权所有付费步骤），或放行一个付费检查点。',
-      '批准后执行器会停在第一个未确认的付费检查点；要全自动才传 allow_paid_auto=true。',
-    ].join(''),
+    description: describe('zipx_approve'),
     parameters: {
       project_id: { type: 'string', description: 'ZipX 项目 id（省略=本会话绑定的项目）' },
-      plan_id: { type: 'string', description: '计划 id（省略=最新）' },
-      task_id: { type: 'string', description: '要放行的付费检查点 task id（给它就是 checkpoint 模式）' },
-      allow_paid_auto: { type: 'boolean', description: '允许跨过全部付费检查点（默认 false）' },
+      plan_id: { type: 'string', description: '计划 id（省略=最新一份）' },
+      task_id: { type: 'string', description: '只放行一个付费检查点（给它就是 checkpoint 模式；不给=批准整份计划）' },
+      allow_paid_auto: { type: 'boolean', description: '允许跨过全部付费检查点，默认 false；只在用户明确说「全自动跑完」时传 true' },
     },
     output: {
       schema: { type: 'json' },
       render: (_a: unknown, v: any) => {
-        if (!v || v.ok !== true) return [{ type: 'text', text: '批准未完成：' + JSON.stringify(v).slice(0, 300) }]
+        if (!v || v.ok !== true) return [{ type: 'text', text: failureText('批准未完成', v, '先 zipx_plan(action="read") 确认计划还在 proposed 状态；已执行/已失败的计划不能重复批准。') }]
         return [{ type: 'text', text: (v.task_id ? '已放行检查点 ' + v.task_id + '：' : '已批准计划 ' + (v.plan_id || '') + '：') + String(v.reply || v.status || '已派发').slice(0, 300) }]
       },
     },
@@ -3721,24 +3782,22 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
 
   reg(defineTool({
     name: 'zipx_render',
-    description: [
-      '镜头级渲染：先读可精修项（action=targets，免费），可先报价（action=quote），再只重做被点名的一项（action=render，付费）。',
-      'item_index 必须来自 targets；也可以给 scene+shot 让后端换算。不要自己推算下标。',
-    ].join(''),
+    description: describe('zipx_render'),
     parameters: {
       project_id: { type: 'string', description: 'ZipX 项目 id（省略=本会话绑定的项目）' },
-      action: { type: 'string', enum: ['targets', 'quote', 'render'] },
-      step_type: { type: 'string', description: 'keyframes / shots_hitl / storyboard_design / sound_design …' },
-      scene: { type: 'integer' }, shot: { type: 'integer' },
-      item_index: { type: 'integer', description: '来自 zipx_render(action=targets) 的权威下标' },
-      instruction: { type: 'string', description: '这次要改什么（只改被点名的这一项）' },
+      action: { type: 'string', enum: ['targets', 'quote', 'render'], description: 'targets（默认，列可精修项，免费）/ quote（报价，免费）/ render（只重做一项，付费）' },
+      step_type: { type: 'string', description: '产物类型：keyframes / shots_hitl / storyboard_design / sound_design；quote 与 render 必填' },
+      scene: { type: 'integer', description: '场次（0 起；给 item_index 时可省略）' },
+      shot: { type: 'integer', description: '镜号（0 起；给 item_index 时可省略）' },
+      item_index: { type: 'integer', description: 'targets 返回的权威下标（优先于 scene+shot；不要自己推算）' },
+      instruction: { type: 'string', description: '这一项要改什么（只改被点名的这一项，不要顺带改别的）' },
     },
     output: {
       schema: { type: 'json' },
       render: (_a: unknown, v: any) => {
         if (v?.status === 'regenerating') return [{ type: 'text', text: '已派发单项重做：' + JSON.stringify(v).slice(0, 240) }]
         const items = Array.isArray(v?.targets) ? v.targets : (Array.isArray(v?.items) ? v.items : [])
-        if (!items.length) return [{ type: 'text', text: JSON.stringify(v).slice(0, 400) }]
+        if (!items.length) return [{ type: 'text', text: failureText('没有可精修项', v, '先确认这一步已经有产物（zipx_step_result）；没有产物就没有可重做的单项。') }]
         const lines = ['可精修项 ' + items.length + ' 个：']
         for (const it of items.slice(0, 12)) lines.push('- #' + it.item_index + ' ' + (it.label || '') + '｜' + (it.step_type || it.step || ''))
         return [{ type: 'text', text: lines.join('\n') }]
@@ -3879,25 +3938,31 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
   if (config?.registerPresets !== false) {
     ctx.inject(['agentPresets'], (scope: any) => {
       if (!scope?.agentPresets?.register) return
-      const roles: Array<[string, string, string, number]> = [
-        ['zipx-showrunner', 'ZipX Showrunner', 'Run the plan, choose experts, stop at paid checkpoints.', 10],
-        ['zipx-story-writer', 'ZipX Story Writer', 'Write story against the same ExpertBrief contract.', 20],
-        ['zipx-screenwriter', 'ZipX Screenwriter', 'Write scenes and dialogue with the same gate plan.', 30],
-        ['zipx-storyboard-artist', 'ZipX Storyboard Artist', 'Turn script into coverage and shot contracts.', 40],
-        ['zipx-continuity', 'ZipX Continuity', 'Check locked facts and cross-episode drift; read-only.', 50],
-        ['zipx-critic', 'ZipX Critic', 'Review hard/soft/not_applicable states; never auto-rewrite.', 60],
+      // 2026-12-11（ACI）：角色 preset 的工具面必须覆盖它自己技能里写的协议。
+      // 旧版六个角色一律 core，但 showrunner/continuity/critic/storyboard-artist 的技能
+      // 要 delivery / spec / progress / run_gate / continuity / compare / read_asset ——
+      // 这些都在 full 档，于是技能教的动作在会话里根本不存在（幽灵工具）。
+      // 现在按「协议需要什么」给档位：写稿两个角色只要 brief/write/review，留 core；
+      // 调度/审查/连续性/分镜要读全文与交付面，给 full。
+      const roles: Array<[string, string, string, number, 'core' | 'full']> = [
+        ['zipx-showrunner', 'ZipX Showrunner', 'Run the plan, choose experts, stop at paid checkpoints.', 10, 'full'],
+        ['zipx-story-writer', 'ZipX Story Writer', 'Write story against the same ExpertBrief contract.', 20, 'core'],
+        ['zipx-screenwriter', 'ZipX Screenwriter', 'Write scenes and dialogue with the same gate plan.', 30, 'core'],
+        ['zipx-storyboard-artist', 'ZipX Storyboard Artist', 'Turn script into coverage and shot contracts.', 40, 'full'],
+        ['zipx-continuity', 'ZipX Continuity', 'Check locked facts and cross-episode drift; read-only.', 50, 'full'],
+        ['zipx-critic', 'ZipX Critic', 'Review hard/soft/not_applicable states; never auto-rewrite.', 60, 'full'],
       ]
-      for (const [id, name, description, order] of roles) {
+      for (const [id, name, description, order, toolProfile] of roles) {
         try {
           scope.agentPresets.register({
             id, name, description, order,
-            plugins: [{ name: 'dsh-director', config: { toolProfile: 'core', registerPresets: false } }],
+            plugins: [{ name: 'dsh-director', config: { toolProfile, registerPresets: false } }],
           })
         } catch (err: any) {
           console.warn('[zipx-director] preset skipped ' + id + ': ' + String(err?.message ?? err))
         }
       }
-      console.log('[zipx-director] presets registered: ' + roles.map((r0) => r0[0]).join(', '))
+      console.log('[zipx-director] presets registered: ' + roles.map((r0) => r0[0] + '(' + r0[4] + ')').join(', '))
     })
   }
 
@@ -3905,24 +3970,10 @@ export function apply(ctx: Context, config: ZipxConfig = {}) {
     scope.systemPrompt.section({
       name: 'zipx:creator-bridge',
       order: 180,
-      text: [
-        '用户的影视创作在 ZipX 里（工具前缀 zipx_，共 ' + registered.length + ' 个）。',
-        '1) 任何「项目到哪一步/能不能做」先 zipx_project_state，不要猜。',
-        '2) 任何创作动作先 zipx_preview_action：allowed=false 按 reason_human 解释，allowed=null 是「判不了」。',
-        '3) 付费动作（confirm / regenerate / regenerate_item / resume / start / start_episode）必须先让用户确认；DSH 批准卡和一次性确认卡都算用户确认，模型的 confirm=true 不算。',
-        '3b) 审批被关闭的会话（full access / approval policy never）会用一次性确认卡；被拒绝或超时就如实说「未执行、没有扣费」，不要连着重试同一动作。',
-        '3c) 含付费动作的 run_code 要单独一次，并传 timeoutMs: 600000；默认 120 秒包含等待批准/确认的时间，用户多看几秒就会把整个程序判超时。',
-        '4) 派发后只说「已派发」；完成与否用 zipx_watch_step 确认，读不到就说读不到。用户要停就 zipx_abort（已发出的付费调用仍可能完成，后续步骤不再继续）。',
-        '4b) 生成一结束（watch_step 到终态，或 state 显示 is_complete），必须调 zipx_step_result：把摘要、正文节选、媒体数量贴给用户，让卡片在会话里显示产物。只说「已完成」不算交付；没有产物/读不到就如实说。',
-        '5) 一次只做一个写动作；多镜修改拆成多轮。',
-        '6) 只有结构化工具覆盖不到时，才用 zipx_chat（旧对话通道）。',
-        '7) 不熟悉的项目先 zipx_project_overview（一次拿齐状态/门禁/剧集/交付）；要某一步的预览（正文节选+媒体卡片）用 zipx_step_result，要完整正文用 zipx_read_asset，要全部媒体清单用 zipx_artifacts（只给签名 URL，不搬字节），要「刚才发生了什么」用 zipx_events，要「现在在做什么」用 zipx_progress；要「这次是谁写、按什么契约、哪一版、哪个产物/门禁/成本、为什么失败」用 zipx_task_expert。',
-        '8) 没绑定项目时先 zipx_list_projects 让用户挑，再用 zipx_bind_project 绑定；之后可省略 project_id。',
-        '9) 建项目：zipx_create_project 必须带 initial_content（故事步骤只读 project.input_prompt，不读 title/genre/蓝图）；episodes/duration_s 必须传（映射 story_requirements.chapter_count / target_runtime_s）。只把创意写进蓝图不会进入故事。',
-        '10) 未开工（init、无产物）的项目母本写错，用 zipx_update_project_input 改正，不要新建同名项目；已开工才用 modify/regenerate。',
-        '10b) 只改剧名/一句话简介/人物表：用 zipx_update_story_outline（不重写正文，门禁会标旧）；改完需要刷新判决时用 zipx_run_gate。不要为了补剧名整步重写故事。',
-        '11) 导演原型不要一律用默认张艺谋：科幻/惊悚/冷峻写实优先 nolan / fincher，家庭情感优先 li_an，民俗色彩优先 zhang_yimou。',
-      ].join('\n'),
+      // 2026-12-11（ACI）：系统提示词按**本次真的注册了哪些工具**生成。
+      // 旧版固定引用 abort/read_asset/update_project_input 等 core 档没有的工具，
+      // 模型照着调只会拿到「工具不存在」。现在有就写、没有就不写（见 tool-surface.ts）。
+      text: buildSystemPrompt([...registered]),
     })
   })
 

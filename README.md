@@ -11,8 +11,8 @@
 - 每一类 `zipx_*` 调用有 **原生卡片**（状态/预检/批准/进度/产物/交付/四锁/成本）；
 - 付费动作走 **DSH 原生批准卡**，不再由模型自证 `confirm: true`；
 - 长任务变成 **DSH 后台任务**，完成会通知，不阻塞对话；
-- 右侧栏有 **工作台 / 产物 / 交付 / 资产 / 修改记录 / 知识库 / legacy Studio** 七个 Tab；
-  「工作台」显示该步**全文 + 门禁分层**，产物落盘后自动刷新到新版；
+- 右侧栏有 **导演台（插件前端 Studio）/ 资产 / 交付** 三个 Tab；导演台直接用一次性凭证 iframe 嵌入插件前端，不卸载对话；
+  「导演台」就是 Studio 前端：该步舞台 + 制作单 + 门禁 + 媒体，产物落盘后自动刷新；
 - 设置页有 **连接 / 账号 / 积分 / 预算 / 诊断**；
 - token 存进 **DSH Credentials**，换设备/重启仍连接；项目绑定按会话持久化，**没有全局兜底**。
 
@@ -45,9 +45,9 @@
 - 一个可访问的 **ZipX 后端**（默认 `http://localhost:8000`）和 **ZipX 账号**（[国际站](https://www.zipx.ai) / [中国站](https://www.zipx.vip)）。
 - 插件是 ZipX 的 DSH 前端，不自带模型或后端。没有 ZipX 后端时**安装能成功**，也能看到连接与诊断，但创建/推进项目不可用。
 
-### 从 DSH 插件市场安装（推荐，1.0.2）
+### 从 DSH 插件市场安装（推荐，1.0.24）
 
-DSH 的市场是一个 format 1 索引；本项目自带索引，安装源是 npm 上已发布的 **`dsh-director@1.0.2`**：
+DSH 的市场是一个 format 1 索引；本项目自带索引，安装源是 npm 上已发布的 **`dsh-director@1.0.24`**：
 
 1. 打开 **插件 → 发现（Discover）→ 添加索引源**；
 2. 填入：`https://cdn.jsdelivr.net/gh/Digiforge6688/dsh-director@main/market/index.json`
@@ -56,18 +56,18 @@ DSH 的市场是一个 format 1 索引；本项目自带索引，安装源是 np
 
 > 索引里的版本与 npm 上的 `dsh-director` 同版本；升级时索引会先更新。
 
-### 从 npm 安装（已发布 1.0.2）
+### 从 npm 安装（已发布 1.0.24）
 
 ~~~powershell
-dsh plugin --profile web add dsh-director@1.0.2
+dsh plugin --profile web add dsh-director@1.0.24
 ~~~
 
 > npm 上还有一个 `0.0.0-stage` 占位版本，已 deprecate，不要安装它。
 
-### 从 GitHub tag 安装（1.0.2，无需 npm）
+### 从 GitHub main 安装（无需 npm）
 
 ~~~powershell
-dsh plugin --profile web add github:Digiforge6688/dsh-director#v1.0.2
+dsh plugin --profile web add github:Digiforge6688/dsh-director
 ~~~
 
 > 普通安装的 DSH 直接用 `dsh`。如果你是在 DSH 源码 checkout 里运行（没有全局 `dsh`），把 `dsh` 换成 `pnpm dsh`，并在 checkout 根目录执行。
@@ -79,7 +79,7 @@ dsh plugin --profile web add github:Digiforge6688/dsh-director#v1.0.2
 ~~~powershell
 cd <ZipX 仓库>\integrations\dsh-plugin
 npm pack
-dsh plugin --profile web add .\dsh-director-1.0.2.tgz
+dsh plugin --profile web add .\dsh-director-1.0.24.tgz
 ~~~
 
 从源码目录安装（pnpm 会跑 prepare 构建）：
@@ -95,9 +95,9 @@ pnpm dsh plugin --profile web add <ZipX 仓库>\integrations\dsh-plugin
 dsh plugin --profile web list
 ~~~
 
-市场/GitHub tag 安装后应当看到 `dsh-director@1.0.2`。
+市场/GitHub 安装后应当看到 `dsh-director@1.0.24`。
 
-> 为什么改名：`@zipx/dsh-plugin` 是组织 scope，普通用户在 npm 和插件市场里不容易一眼认出；`dsh-director` 与显示名 **DSH导演 / DSH Director** 同义，搜索 `dsh director` 直接命中。显示名仍由 `locale/*.json` 的 `meta.title` 决定，包名只负责安装与识别。别名包 `dsh-zipx` 升到 1.0.2，依赖 `dsh-director@1.0.2`，装任意一个即可。
+> 为什么改名：`@zipx/dsh-plugin` 是组织 scope，普通用户在 npm 和插件市场里不容易一眼认出；`dsh-director` 与显示名 **DSH导演 / DSH Director** 同义，搜索 `dsh director` 直接命中。显示名仍由 `locale/*.json` 的 `meta.title` 决定，包名只负责安装与识别。别名包 `dsh-zipx` 升到 1.0.24，依赖 `dsh-director@1.0.24`，装任意一个即可。
 
 ### 连接 ZipX
 
@@ -140,8 +140,8 @@ docker exec zipx-backend printenv DIALOGUE_CHANNELS
   → 预检卡：可以执行 · 预计 10 credits · 下游 关键帧/镜头/声音/合成
   → 批准卡：允许一次 / 拒绝
   → 后台任务：zipx-step-… · 进度在标题栏
-  → 完成通知 → 产物卡：24 镜、缩略图、[看工作台]
-  → 右侧栏「工作台」自动打开到这一步：全文（可滚动/复制）+ 门禁分层 + 媒体
+  → 完成通知 → 产物卡：24 镜、缩略图、[看导演台]
+  → 右侧栏「导演台」自动打开到这一步：插件前端的同一套舞台/制作单/门禁/媒体
 ~~~
 
 要点：
@@ -172,8 +172,8 @@ docker exec zipx-backend printenv DIALOGUE_CHANNELS
 | 项目 Chip | `conversation.session.header.actions` |
 | 输入区状态条 | `conversation.composer.dock` |
 | 首屏入口 | `conversation.hero.options` |
-| 工具卡片 | `tool.call.toolview`（按工具名 keyed，57 个；默认 core 只注册 15 个原语，full 档才 57 个；其中 22 个有专用卡片，其余落通用卡） |
-| 右侧工作台/产物/交付 | `ctx.sidebarRightTabs` + `sidebar.right.pane.tab` + `ctx.sidebarRight.openTab` |
+| 工具卡片 | `tool.call.toolview`（按工具名 keyed，56 个；默认 core 只注册 16 个原语，full 档才 56 个；其中 22 个有专用卡片，其余落通用卡） |
+| 右侧导演台/资产/交付 | `ctx.sidebarRightTabs` + `sidebar.right.pane.tab` + `ctx.sidebarRight.openTab` |
 | 设置页 | `settings.section` |
 | 原生批准 | `tools/pre-execute` + `ui-approval` |
 | 后台任务 | `ctx.jobs.start` + `ui-jobs` |
@@ -187,7 +187,7 @@ docker exec zipx-backend printenv DIALOGUE_CHANNELS
 ## 5. 命令与引用
 
 - `/zipx`：打开 DSH导演项目库
-- `/zipx-status`：打开右侧工作台
+- `/zipx-status`：打开右侧导演台
 - `/zipx-doctor`：打开诊断（后端、令牌、凭据、工具数）
 - `@项目`：输入 `@` 选一个 ZipX 项目，插入引用并绑定本会话；模型看到的是 `<zipx_project id="…"/>`
 - `@镜头/场次/角色`：绑定项目后输入 `@`，从当前项目的分镜/视觉资产里选，插入 `@S1-1` / `@3 场` / `@林舟`；只读既有 stage 读模型，写动作仍走决定卡/工具。多集项目里分镜住在剧集子项目，母项目分镜为空时按 `/episodes` 顺序读取子集，标签带 `E<n>-` 前缀（如 `@E1-S1-1`），同屏可跨集选镜
@@ -199,7 +199,7 @@ docker exec zipx-backend printenv DIALOGUE_CHANNELS
 
 - 设置页「诊断」或 `/zipx-doctor`：后端可达性、HTTP 状态/耗时、令牌来源、凭据是否可用、插件版本与工具数。
 - 后端读不到：先确认 `baseUrl` 与 `DIALOGUE_CHANNELS`；`/zipx-api` 只服务本机/同源页面。
-- 旧版整页 Studio：在主面板 URL 加 `?zipx_shell=legacy`（或在宿主设 `window.__ZIPX_DSH_SHELL__='legacy'`），恢复「项目库 + 内嵌 Studio」；右侧栏也保留 `Studio (legacy)` Tab。
+- 旧版整页 Studio：在主面板 URL 加 `?zipx_shell=legacy`（或在宿主设 `window.__ZIPX_DSH_SHELL__='legacy'`），恢复「项目库 + 内嵌 Studio」；右侧栏默认的 **导演台** Tab 就是当前插件前端，不再叫 legacy。
 - 退出登录：设置页「退出登录」会清内存、旧文件与 DSH Credentials 记录。
 
 ---
@@ -230,4 +230,3 @@ npm run audit:plan     # P0–P3 逐项审计
 - 全量中英词条在 `src/client/10-locale-zh.js` / `11-locale-en.js`，`locale/*.json` 由 `sync-locale` 生成，不要手改。
 
 许可证：MIT。
-

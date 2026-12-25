@@ -208,6 +208,13 @@ await lib.apply(ctx, { baseUrl, token: 'tok', language: 'zh', toolProfile: 'full
 check(tools.size === EXPECTED_TOOLS, EXPECTED_TOOLS + ' tools registered', tools.size)
 check(presets.length === 6, '6 subagent role presets registered', presets.length)
 check(presets.every(p => p.plugins?.[0]?.config?.registerPresets === false), 'presets reuse plugin without recursive preset registration')
+// 0) ACI（2026-12-11）：project_id 可省略（绑定后），角色按协议分档。
+for (const name of ['zipx_project_state', 'zipx_preview_action', 'zipx_chat', 'zipx_watch_step', 'zipx_confirm_step', 'zipx_read_asset']) {
+  check(tools.get(name)?.parameters?.project_id?.required !== true, name + ' 的 project_id 必须可省略（绑定后）', name)
+}
+const presetProfile = Object.fromEntries(presets.map(p => [p.id, p.plugins?.[0]?.config?.toolProfile]))
+check(presetProfile['zipx-showrunner'] === 'full' && presetProfile['zipx-storyboard-artist'] === 'full', 'showrunner/storyboard 角色需要 full 档（技能用 delivery/spec/run_gate/update_project_input）', JSON.stringify(presetProfile))
+check(presetProfile['zipx-story-writer'] === 'core' && presetProfile['zipx-screenwriter'] === 'core', '写稿角色保持 core 档', JSON.stringify(presetProfile))
 check(pre.length === 1, 'pre-execute approval hook registered', pre.length)
 check(routes.some(r => r.path === '/zipx-media'), 'media route registered')
 check(routes.some(r => r.path === '/zipx-auth/status'), 'auth status route registered')
@@ -215,7 +222,7 @@ check(routes.some(r => r.path === '/zipx-doctor'), 'doctor route registered')
 check(routes.some(r => r.path === '/zipx-budget'), 'budget route registered')
 
 // 1) presentationMeta exists, is JSON-safe, and is small.
-for (const name of ['zipx_project_state', 'zipx_project_overview', 'zipx_preview_action', 'zipx_confirm_step', 'zipx_artifacts', 'zipx_step_result', 'zipx_read_asset', 'zipx_cost', 'zipx_watch_step', 'zipx_delivery', 'zipx_get_locks', 'zipx_list_projects', 'zipx_bind_project', 'zipx_turn_receipt', 'zipx_progress', 'zipx_task_expert']) {
+for (const name of ['zipx_project_state', 'zipx_preview_action', 'zipx_confirm_step', 'zipx_artifacts', 'zipx_step_result', 'zipx_read_asset', 'zipx_cost', 'zipx_watch_step', 'zipx_delivery', 'zipx_get_locks', 'zipx_list_projects', 'zipx_bind_project', 'zipx_turn_receipt', 'zipx_progress', 'zipx_task_expert']) {
   const tool = tools.get(name)
   check(tool && typeof tool.output.presentationMeta === 'function', name + ' has presentationMeta')
   if (tool) {
@@ -316,6 +323,13 @@ const recovered = await artifacts.execute({}, { agent: { id: 's1' } })
 check(recovered && recovered.output && recovered.output.story, 'session binding recovered from backend', JSON.stringify(recovered).slice(0, 160))
 check(seen.some(line => line.includes('/api/v3/director/session/s1')), 'backend session lookup happened')
 
+// 3a) explicit project_id is a one-off override; reading another project must not rebind the session.
+const stateTool = tools.get('zipx_project_state')
+const explicitRead = await stateTool.execute({ project_id: 'p9' }, { agent: { id: 's1' } })
+check(explicitRead && explicitRead.project && explicitRead.project.id === 'p9', 'explicit project read reaches the named project', JSON.stringify(explicitRead).slice(0, 160))
+const stillBound = await artifacts.execute({}, { agent: { id: 's1' } })
+check(stillBound && stillBound.output && stillBound.output.story, 'explicit project read does not rebind the session', JSON.stringify(stillBound).slice(0, 160))
+
 let unbound = null
 try { await artifacts.execute({}, { agent: { id: 's3' } }) } catch (error) { unbound = String(error.message || error) }
 check(unbound && unbound.includes('还没有绑定项目'), 'unbound session is refused (no fallback)', unbound)
@@ -365,6 +379,15 @@ check(awaiting && awaiting.preview && awaiting.preview.summary === '12 章 / 160
 const abortTool = tools.get('zipx_abort')
 const aborted = await abortTool.execute({ project_id: 'p1', reason: 'test' }, {})
 check(aborted && aborted.aborted === true && aborted.step === 'script', 'zipx_abort returns aborted receipt', JSON.stringify(aborted))
+
+// 4d) write 的 text/content 严格二选一（Anthropic：用严格数据模型消除歧义）。
+const writeTool = tools.get('zipx_write')
+let bothRejected = ''
+try { await writeTool.execute({ project_id: 'p1', step: 'script', text: '正文', content: { a: 1 } }, { agent: { id: 's1' } }) } catch (error) { bothRejected = String(error.message || error) }
+check(bothRejected.includes('二选一'), 'zipx_write rejects text+content together', bothRejected)
+let emptyRejected = ''
+try { await writeTool.execute({ project_id: 'p1', step: 'script' }, { agent: { id: 's1' } }) } catch (error) { emptyRejected = String(error.message || error) }
+check(emptyRejected.includes('空产物'), 'zipx_write rejects an empty artifact', emptyRejected)
 
 // 5) media Range proxy: allowlisted backend only, Range preserved.
 const mediaRoute = routes.find(r => r.path === '/zipx-media')

@@ -7,10 +7,25 @@ description: 用 ZipX 的 zipx_* 工具做影视创作时的纪律：先看状�
 
 ZipX 是**执行与质量引擎**，DSH 只负责跟用户对话。你在 DSH 里能做的一切 ZipX 动作，都通过 `zipx_*` 工具完成。
 
+> **工具面（2026-12-11 起）**：默认 `core` 档注册 16 个原语：`zipx_project_state`
+> （`detail="full"` 一次拿齐剧集与交付）、`zipx_list_projects`、`zipx_bind_project`、
+> `zipx_create_project`、`zipx_preview_action`、`zipx_confirm_step`、`zipx_dispatch`、
+> `zipx_abort`、`zipx_chat`、`zipx_brief`、`zipx_write`、`zipx_review`、`zipx_render`、
+> `zipx_read_asset`、`zipx_step_result`、`zipx_watch_step`。
+> **`zipx_plan` / `zipx_approve` 已移到 full 档**（517 个真实会话里只用过 18 / 1 次；
+> 多步巡航是 showrunner 的职责）。本文提到的其他工具（start / regenerate_step /
+> regenerate_item / resume_step / artifacts / progress / timeline / spec / ready / run_gate /
+> sign_lock / update_project_input / update_story_outline …）同样属 **full 档**。
+> **本会话没有的工具不要调用**：推进用 `zipx_confirm_step`，动作已确定的改动用
+> `zipx_dispatch`，只有一整句带条件的修改才交给 `zipx_chat`，正文节选用
+> `zipx_step_result`、全文用 `zipx_read_asset`，停止用 `zipx_abort`；
+> 确实缺能力时如实告诉用户「这一步要在 ZipX Studio 里做」。
+
 ## 四条硬纪律
 
 1. **先看再答。** 任何「这个项目到哪一步了 / 能不能做」的问题，先 `zipx_project_state`（必要时 `zipx_progress`），不要凭记忆或对话上下文猜。
 2. **先预检再写。** 任何创作动作先 `zipx_preview_action`。`allowed=false` 时按 `reason_human` 解释或改参数；`allowed=null` 是**判不了**，不是不允许——如实说「没法预判」，不要当成拒绝。
+   - 门禁 fail 时**默认先修复到通过**（全自动路径也绝不自动放行）。只有用户明确说「即使门禁没过也直接推进」，且 preview 返回 `override_gate_available=true`，才可调用 `zipx_confirm_step(step, override_gate=true, reason="用户原话")`；DSH 批准卡/一次性确认卡仍是唯一人类确认。锁未签、内容缺失、判决过期/未质检时 `override_gate_available=false`，不要硬传。
 3. **付费必须用户点头。** `zipx_confirm_step` / `zipx_regenerate_step` / `zipx_regenerate_item` / `zipx_resume_step` / `zipx_start` / `zipx_start_episode` 都会真的花钱。先在对话里说清「要做什么、大概多少钱、能不能只改一项更便宜」，用户同意后再调。能用 `zipx_regenerate_item` 定点改一项，就不要整步重做。
 4. **只陈述回执。** 派发成功只说「已派发」；完成与否用 `zipx_watch_step`（或 `zipx_progress` / `zipx_timeline`）确认。不要写「已完成」「已生成好了」除非读到终态。用户说「停下/别做了/取消」时调用 `zipx_abort`；已经发出的付费调用可能仍完成，但后续步骤不会继续。
 
@@ -51,9 +66,10 @@ ZipX 是**执行与质量引擎**，DSH 只负责跟用户对话。你在 DSH �
 | `zipx_brief` | 读某一步的 ExpertBrief（契约/提示词/验收/当前版本） | 免费 |
 | `zipx_write` | 把写好的产物写回（author=dsh；必须带 base_version + brief_digest） | 免费 |
 | `zipx_review` | 只读评审（四态：pass/fail/warn/unchecked/not_applicable） | 免费 |
+| `zipx_dispatch` | 结构化改：modify / style_adjust / batch_modify / restart（不经过意图分类） | 可能付费 |
 | `zipx_ready` | 现在能做的任务 / 被什么挡住 | 免费 |
-| `zipx_plan` | 读/零成本提议计划 | 免费（提议） |
-| `zipx_approve` | 批准计划或放行一个付费检查点 | 会起跑生成 |
+| `zipx_plan`（full） | 读/零成本提议计划 | 免费（提议） |
+| `zipx_approve`（full） | 批准计划或放行一个付费检查点 | 会起跑生成 |
 | `zipx_run` | 执行一个就绪任务（付费要 confirm_paid=true） | 可能付费 |
 | `zipx_render` | 镜头级渲染：targets 免费，render 付费 | render 付费 |
 | `zipx_compare` | 两版对比（A/B、改后是否更好） | 免费 |
@@ -69,7 +85,7 @@ ZipX 是**执行与质量引擎**，DSH 只负责跟用户对话。你在 DSH �
 | 误用 | 后果 | 正确做法 |
 |---|---|---|
 | 一句话里塞多个镜头修改 | 单轮十几分钟，用户以为卡死 | 一次一个动作；多镜拆成多轮，每轮先 preview |
-| 直接 `zipx_confirm_step` 不看门禁 | 被拦后报「已确认」但状态没动 | 先 `zipx_advance_preflight` 拿原因 |
+| 直接 `zipx_confirm_step` 不看门禁 / 在用户没说“跳过门禁”时传 `override_gate=true` | 被拦后报「已确认」但状态没动；或绕过本应修复的缺陷 | 先 `zipx_preview_action` / `zipx_advance_preflight` 拿原因；只有用户明确要求且 `override_gate_available=true` 才带 `override_gate=true` |
 | 用 `zipx_regenerate_step` 改一个镜头 | 白花钱重做整步 | `zipx_regenerate_item`（item_index 取自 refine targets，不要自己推算） |
 | 把 `zipx_review_project` 的分数当成「这次改动有没有更好」 | 分数属于交付的那一轮 | 分数只在同一步同一轮内可比，跨轮看 `zipx_timeline` |
 | `unchecked` 门禁说成通过 | 用户以为质量已保证 | `unchecked` = 没检查，不是绿灯 |

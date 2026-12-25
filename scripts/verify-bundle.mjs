@@ -17,8 +17,8 @@ import vm from 'node:vm'
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const bundle = readFileSync(join(root, 'lib', 'client.js'), 'utf8')
 const PNPM = 'D:/DHS/deepseek-harness/node_modules/.pnpm'
-const reactRequire = createRequire(PNPM + '/react@18.3.1/node_modules/react/package.json')
-const reactDomRequire = createRequire(PNPM + '/react-dom@18.3.1_react@18.3.1/node_modules/react-dom/package.json')
+const reactRequire = createRequire(PNPM + '/react@19.3.1/node_modules/react/package.json')
+const reactDomRequire = createRequire(PNPM + '/react-dom@19.3.1_react@19.3.1/node_modules/react-dom/package.json')
 const React = reactRequire('react')
 const { renderToStaticMarkup } = reactDomRequire('react-dom/server')
 

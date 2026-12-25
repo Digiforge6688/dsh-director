@@ -688,7 +688,7 @@
           h(GateBadge, { status: gate, label: gateLabel(t, gate) }),
           h('span', { style: S.spacer }),
           h(Btn, { icon: h(RefreshIcon, null), onClick: load }, t('refresh')),
-          h(Btn, { onClick: function () { openRightTab('zipx-workbench', { projectId: projectId }); } }, t('detail.openWorkbench')),
+          h(Btn, { onClick: function () { openRightTab('zipx-studio', { projectId: projectId }); } }, t('detail.openWorkbench')),
           h(Btn, { onClick: function () { openRightTab('zipx-assets', { projectId: projectId }); } }, t('detail.openAssets')),
           h(Btn, { onClick: function () { openRightTab('zipx-delivery', { projectId: projectId }); } }, t('detail.openDelivery')),
           h(Btn, { disabled: busy[0] || !sid, title: t('projects.unbindHint'), onClick: unbind }, busy[0] ? t('loading') : t('projects.unbind'))),
@@ -723,7 +723,7 @@
             void bindProject(sid, id).then(function (res) {
               if (!res || !res.ok) return;
               if (props.onChanged) props.onChanged({ id: id, title: t('detail.episodeLabel', { no: ep.episode_number }), status: ep.status, current_step: ep.current_step });
-              openRightTab('zipx-workbench', { projectId: id });
+              openRightTab('zipx-studio', { projectId: id });
             });
           } }) : null,
           h('div', { style: S.sep }),
@@ -737,7 +737,7 @@
             // 正文/门禁/媒体都写在同一处（工作台自己会判断"这一步的产物在不在子项目里"）。
             return h('button', { key: id + idx, type: 'button', style: Object.assign({}, S.item, on ? S.itemOn : null), onClick: function () {
               selected[1](id);
-              openRightTab('zipx-workbench', { projectId: projectId, step: id });
+              openRightTab('zipx-studio', { projectId: projectId, step: id });
             } },
               h('span', { style: Object.assign({}, S.mono, { color: C.muted, width: 22 }) }, String(idx + 1)),
               h('span', { style: { flex: '1 1 auto' } }, label),
@@ -806,7 +806,7 @@
           if (!res || !res.ok) return;
           // 点开历史项目 = 进入这个项目的创作视图（步骤/产物/历史），不是「绑一下就关窗」。
           detail[1](item);
-          openRightTab('zipx-workbench', { projectId: item.id });
+          openRightTab('zipx-studio', { projectId: item.id });
         });
       };
       var unbindCurrent = function () {

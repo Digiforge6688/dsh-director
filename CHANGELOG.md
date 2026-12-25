@@ -1,6 +1,63 @@
 # CHANGELOG
 
-## 1.0.17（2026-12-04，与当前导演台源码同步后重新加载）
+## 1.0.24（2026-12-24，显式 project_id 不再改写会话默认项目）
+
+* **会话绑定只由绑定制改**：`resolveProject` 不再把调用里的一次性 `project_id` 写入进程内 `sessionBindings`。此前为查看另一个项目而带 id 的只读调用，会让之后省略 project_id 的调用落到那个项目（真机：服务端仍绑定 0ee8，状态卡却读到 2810）。只有 `zipx_bind_project` / `zipx_create_project` 改变默认绑定；新增 `check-host` 回归并在修复前复现。工具面不变，`npm run check` 全绿。DSH 需重启后加载重建的 `lib/`。
+* **发布 npm 并同步市场**：`dsh-director@1.0.24` 与别名 `dsh-zipx@1.0.24` 已发布到 npm；`market/index.json` 同步到 1.0.24；公开仓库 `main` 同步同一份代码与索引。
+* **构建与验证**：`npm run build` 重建 `lib/`（3 host + 14 client），`npm pack` 产出 `dsh-director-1.0.24.tgz`；`npm run check` / `market:check` / `verify:bundle` 全绿。`verify-bundle` 改用 DSH 0.3 运行时的 React 19.3.1（此前硬编码的 react-dom 18 路径已不存在）。
+
+## 1.0.23（2026-12-15 晚，部署同步：长视频 L0–L4 + 模型能力/对白/音频升级）
+
+* **插件工具面不变**：仍为 core 16 / full 56（DSH 面 ACI 说明 18 条）；`npm run manifest` 重新导出 `backend/scripts/tool_manifest.json` 后哈希保持 `5269164a5e34`。
+* **重建并重新打包**：`npm run build` 重建 `lib/`（3 host + 14 client），`npm pack` 产出 `dsh-director-1.0.23.tgz`，用于本机 / 离线安装。
+* 这次后端升级（长视频差异化 L0–L4 审计修复、Provider 能力表、对白与音频路由）不改变 `zipx_*` 工具名、参数与付费确认边界；新增读数仍由 `zipx_project_state` / `zipx_step_result` 原样透出。
+* **未发布 npm**：本机 `npm whoami` 未登录；`market/index.json` 与别名包 `dsh-zipx` 保持指向最后已发布的 1.0.20（发布后再同步）。
+## 1.0.22（2026-12-11 晚，D1–D8：按真实会话数据重排工具面 + MCP 收口）
+
+* **core 重排（17 → 16，full 57 → 56）**，依据是 519 个真实 DSH 会话里的 1952 次 `zipx_*` 调用（`npm run eval:tools` 可复跑）：
+  * `zipx_read_asset` 进 core：拆分前 103 次调用、0 错误，拆成 full 后归零；写稿角色是 core，没有它只能拿 8000 字节选重写整份产物。
+  * `zipx_dispatch` 进 core：core 原先没有任何"结构化改"的入口，只能把整句话交给 `zipx_chat`（要过意图分类）。
+  * `zipx_project_overview` 删除，并入 `zipx_project_state(detail="full")`（state 633 次 vs overview 60 次）；客户端同一工具按 `meta.kind` 分派状态卡/项目卡。
+  * `zipx_plan` / `zipx_approve` 移到 full 档（517 个会话里 18 / 1 次；多步巡航属 showrunner）。
+* **MCP 与 DSH 收口**：新增 `npm run manifest` 把 `tool-surface.ts` 导出成 `backend/scripts/tool_manifest.json`；MCP 的 7 条说明改为从 manifest 读（名字统一为规范名，`zipx_state` 只作接收端别名），5 条 DSH 面没有的本地工具由 `LOCAL_ALLOWED` 点名放行。新增门禁 `check-mcp-parity.mjs`。
+* **step 词表归一**：MCP 用后端 `/workflow-steps` 的 id/标签做消歧（唯一前缀才归一，多义前缀不猜）；DSH 插件 step 仍是 enum，不引入死代码。回归：`backend/tests/test_step_label_vocab_dec2026.py`。
+* **删除假工具面**：`agentic/storyboard/tools.py::TOOL_SPECS`（8 条"模型可点名调用"）全仓零读者，已删；分镜协议是"模型返回 JSON、控制器执行"。
+* **新增观测脚本**：`scripts/eval-tool-choice.mjs`，按工具/错误分类统计真实调用；它纠正了一个直觉——`zipx_chat` 的 33.7% 错误率里 33 次是**调用被中止**、2 次审批未完成，不是选错工具。
+* 未做（有前置条件）：站内导演 19 条 `command_spec` 的 `when/not_for/returns` 字段与提示词——没有可复跑的站内评测之前不动生产提示词。
+
+* **2026-12-15 补记（同步）**：重建 `lib/` 并重导出 `backend/scripts/tool_manifest.json`（`619d8e498321` → `5269164a5e34`）。12-13 对 `zipx_project_state` / `zipx_render` / `zipx_step_result` 的说明补充（expert_redo / cost_table / expert_ticket）当时漏跑了 `npm run manifest`，`check-mcp-parity` 据此补红；重导出后 `npm run check` 全绿（locale 591 键 zh=en）。
+
+## 1.0.21（2026-12-11，ACI：工具说明/提示词/失败回执对标 Anthropic《Writing effective tools for agents》）
+
+* **工具面补完整闭环（core 15 → 17）**：新增 `zipx_confirm_step`（没有它 core 档无法"继续下一步"，只能绕道对话层）与 `zipx_abort`（旧系统提示词一直教模型调它，但 core 档根本没注册）。只加不减，full 档不变。
+* **说明同构**：17 个核心工具的说明改为「做什么 / 用它 / 不归它管 / 返回 / 费用 / 例 / 同簇」七段，来自唯一声明点 `src/tool-surface.ts`；不再把日期与"真机"战报写进模型读的文档。
+* **无幽灵工具**：系统提示词改为按本次真的注册了哪些工具生成；core 档不再出现 `zipx_read_asset` / `zipx_artifacts` / `zipx_update_project_input` / `zipx_run_gate` 等 full 档工具。角色 preset 按协议给档位（showrunner/storyboard-artist/continuity/critic = full，两个写稿角色 = core）。
+* **参数歧义收口**：`project_id` 在 state/preview/chat/watch_step/confirm_step 上改为可省略（`resolveProject` 统一解析，与系统提示词「绑定后可省略」一致）；`zipx_write` 的 `text`/`content` 严格二选一（都传直接拒绝）；plan/render/brief/approve 的默认值与枚举逐条写清。
+* **失败可行动**：新增 `failureText()`，10 处错误回执从「JSON 切片」改为「人话原因 + 下一步」。
+* **门禁**：新增 `scripts/check-aci.mjs`（说明七段/长度/幽灵工具/开发日志/提示词覆盖/失败文案），接入 `npm run check`。
+
+
+## 1.0.20（2026-12-07，watch_step 假完成 / 后端重启打断付费运行 / 逐镜串行；2026-12-09 发布 npm）
+
+* 已发布 npm dsh-director@1.0.20；别名 dsh-zipx@1.0.20 同步指向本版（此前别名停在 1.0.2 的旧依赖，装它会回到旧实现）；市场索引同步到 1.0.20。
+* 同批后端升级对插件**无工具面变化**（仍 57 / core 15）：keyframes/shots 走独立 worker（API 只编排、契约仍同步）、animatic 可出表读音轨（需显式确认）、第二机位自动插入。插件继续只展示后端回执；lib/ 需 DSH 重启才会重载。
+
+* `zipx_watch_step` 不再把**旧产物的 `is_complete=true`** 当成"这一轮做完了"：重新生成时后台已锁住步骤（`is_locked`）或 `lifecycle=running` 仍在飞，此时只报进度、不报完成。真机：声音设计派发 1 秒后 watch 返回"完成 1/1"，后台其实刚开跑；等它自己跑到终态要 20 分钟。
+* 同一判据也用在 `awaiting_confirm`：在飞时不把"等待确认"当终态。
+* 与后端同批：`reconcile_on_boot` 让重启后的僵尸返工不再堵住新指令；逐镜串行（`SCENE_GENERATION_SEQUENTIAL=1 / FAN_OUT_SHOTS=0 / SHOTS_PARALLEL_CONCURRENCY=1`）让"哪一镜不合格"可见、失败只影响这一镜。
+* 工具面仍 57（core 15），面板/locale 未改；重建 `lib/`。插件在 DSH 启动时加载，**重启 DSH 进程**后才会读到新 `lib/`。
+
+* 后端关键帧改为**严格逐镜**：场景顺序 → 镜头顺序 → 首帧→关键帧→尾帧 → **立即 VLM 质检**；首帧-only / 尾帧失败 / 质检抛异常的镜头也会补一次真实质检（不再显示“没有进入质检”）。
+* 自动重试一次仍不过 ⇒ **停在该镜**（`KeyframeQCBlocked`），已完成镜头保留；下一次「继续」从断点复用，不再从第 1 镜重画。
+* `resume` 在同一步骤仍在执行时是 **no-op**（不再停掉正在跑的那一轮）；前端自动 resume 不会再打断生成。真正重来要走 pause/abort 或 regenerate。
+* 分镜定稿前按 **Provider 单镜上限**做对白时长拟合（延长 / 拆镜），并给对白场补 reaction 反应镜；`line_fit` 只在超过 Provider 上限时 fail（上限内是 warn，可延长解决）。
+* 工具面仍 57（core 15），面板/locale 未改；插件在 DSH 启动时一次性加载，**重启 DSH 进程后**才会读到新技能正文与重建后的 lib。后端行为已在本机生效。
+
+## 1.0.18（2026-12-04，右栏导演台与设计稿对齐 / 关键帧计划门禁止损）
+
+* 右栏仍只注册 **导演台 / 资产 / 交付** 三个 tab（\`check-panel\` 断言 exactly three tabs）；导演台是 14 步状态 + 本步产物 + 待决定 + 最近 3 条 + 制作单，不是旧整屏工作台。若仍看到旧项目库/旧工作台，是 DSH 进程或浏览器缓存的旧 bundle：需硬刷新，必要时重启 DSH web。
+* 后端关键帧 FramePlan G0 阻断现在会直接中止付费出图（\`KeyframePlanBlocked\` 穿透场景级兜底），不再出现“计划 9/9 被拦、56 张图照样生成”的静默降级。
+* 重建 \`lib/\`；面板/工具/locale 未变（57 tools / 3 tabs / zh=en）。
 
 * 插件仍以 `link:E:/zipx/zipx-pro/integrations/dsh-plugin` 装在本机 DSH web 配置里。本次重建 `lib/` 并重新加载，让运行中的导演应用读到工作区里的面板与回执。
 * 不新增工具。ZipX 这一轮的形态、场次契约停步和剧本落盘在后端；插件继续展示后端回执。
@@ -675,6 +732,3 @@ HTTP，不新增模型可见工具）。
 ## 0.1.0 — 2026-11-13
 
 * 首个可安装版本：标准 DSH 组合包（`dsh.bundle` + `engines.dsh`），零依赖构建，23 个工具。
-
-
-

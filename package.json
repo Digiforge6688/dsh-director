@@ -1,6 +1,6 @@
 {
   "name": "dsh-director",
-  "version": "1.0.17",
+  "version": "1.0.24",
   "type": "module",
   "description": "DSH导演（dsh-director / dsh导演）· DSH 影视创作插件：精品影视、多集短剧、创意视频、带货商品视频。ZipX 负责剧本→分镜→关键帧→配音→成片，DSH 负责对话、审批与交付。",
   "icon": "./icon.svg",
@@ -77,10 +77,12 @@
   ],
   "scripts": {
     "build": "node scripts/build.mjs",
+    "manifest": "node scripts/build.mjs && node scripts/export-manifest.mjs",
+    "eval:tools": "node scripts/eval-tool-choice.mjs --filter zipx-pro",
     "prepare": "node scripts/build.mjs",
     "prepack": "node scripts/build.mjs",
     "test": "node scripts/build.mjs && npm run check",
-    "check": "node scripts/check-tools.mjs && node --import ./scripts/register-stub.mjs scripts/check-skill.mjs && node --import ./scripts/register-stub.mjs scripts/check-net.mjs && node scripts/check-account-route.mjs && node scripts/check-host.mjs && node scripts/check-panel.mjs && node scripts/sync-locale.mjs --check",
+    "check": "node scripts/check-tools.mjs && node scripts/check-aci.mjs && node scripts/check-mcp-parity.mjs && node --import ./scripts/register-stub.mjs scripts/check-skill.mjs && node --import ./scripts/register-stub.mjs scripts/check-net.mjs && node scripts/check-account-route.mjs && node scripts/check-host.mjs && node scripts/check-panel.mjs && node scripts/sync-locale.mjs --check",
     "locale:sync": "node scripts/sync-locale.mjs",
     "verify:bundle": "node scripts/verify-bundle.mjs",
     "market:check": "node scripts/check-market-ready.mjs",

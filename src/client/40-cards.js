@@ -293,7 +293,13 @@
         kind: 'zipx-failure',
         category: CATEGORY.failure(t),
         categoryColor: CATEGORY_COLOR.failure,
-        badge: h(GateBadge, { status: 'fail', label: t('gate.fail') }),
+        // 徽章必须跟着**真实状态**走：判不准（unchecked）不是"未通过"（2026-12-10 真机）。
+        badge: (function () {
+          var st = String(f.gate_status || 'fail');
+          var key = st === 'unchecked' ? 'gate.indecisive' : st === 'warn' ? 'gate.warn'
+            : st === 'pass' ? 'gate.pass' : 'gate.fail';
+          return h(GateBadge, { status: st === 'unchecked' ? 'unchecked' : st, label: t(key) });
+        })(),
         footer: [
           h(Btn, {
             key: 'fix', primary: true,
@@ -368,7 +374,7 @@
         })) : null),
         { kind: 'zipx-state', badge: h(GateBadge, { status: m.gate, label: gateLabel(t, m.gate) }),
           footer: [
-            h(Btn, { key: 'wb', onClick: function () { openRightTab('zipx-workbench', { projectId: m.project_id }); } }, t('state.openWorkbench')),
+            h(Btn, { key: 'wb', onClick: function () { openRightTab('zipx-studio', { projectId: m.project_id }); } }, t('state.openWorkbench')),
             h(Btn, { key: 'adv', primary: true, onClick: function () { sendToDirector(props, '推进' + (cur.label ? '「' + cur.label + '」' : '当前步骤') + '，先预检再按批准执行。'); } }, t('state.advance')),
             h(Btn, { key: 'rf', ghost: true, icon: h(RefreshIcon, null), onClick: function () { void refreshState(); } }, t('state.refresh')),
           ] });
@@ -444,7 +450,7 @@
         m.current_step ? h('div', { style: { fontSize: 12 } }, t('state.step') + '：' + m.current_step + (m.lifecycle ? ' · ' + m.lifecycle : '')) : null,
         m.reply ? h('div', { style: { fontSize: 12, color: C.muted } }, textOf(m.reply, 300)) : null,
         m.job_id ? h('div', { style: { fontSize: 12 } }, t('dispatch.job', { id: m.job_id })) : null),
-        { kind: 'zipx-dispatch', footer: [h(Btn, { key: 'wb', onClick: function () { openRightTab('zipx-workbench', { projectId: m.project_id }); } }, t('dispatch.progress'))] });
+        { kind: 'zipx-dispatch', footer: [h(Btn, { key: 'wb', onClick: function () { openRightTab('zipx-studio', { projectId: m.project_id }); } }, t('dispatch.progress'))] });
     }
 
     function stepsFromArtifacts(payload, filter) {
@@ -539,8 +545,8 @@
           pvMedia.length ? h(MediaGrid, { items: pvMedia, onOpen: function (item) { openRightTab('zipx-assets', { projectId: m.project_id, step: m.step, url: item.url, kind: item.kind }); } }) : null) : null,
         m.note ? h('div', { style: { fontSize: 11.5, color: C.muted } }, m.note) : null),
         { kind: 'zipx-watch', category: CATEGORY.artifact(t), categoryColor: C.accent, footer: [
-          pv ? h(Btn, { key: 'full', onClick: function () { openRightTab('zipx-workbench', { projectId: m.project_id, step: m.step }); } }, t('result.title')) : null,
-          h(Btn, { key: 'wb', onClick: function () { openRightTab('zipx-workbench', { projectId: m.project_id }); } }, t('workbench.title')),
+          pv ? h(Btn, { key: 'full', onClick: function () { openRightTab('zipx-studio', { projectId: m.project_id, step: m.step }); } }, t('result.title')) : null,
+          h(Btn, { key: 'wb', onClick: function () { openRightTab('zipx-studio', { projectId: m.project_id }); } }, t('workbench.title')),
         ] });
     }
 
@@ -625,7 +631,7 @@
             labels.length ? h('div', { style: { fontSize: 11.5, color: C.muted } }, labels.join('、')) : null,
             row.note ? h('div', { style: { fontSize: 11, color: C.warn } }, textOf(row.note, 120)) : null);
         }))),
-        { kind: 'zipx-refine', footer: [h(Btn, { key: 'wb', onClick: function () { openRightTab('zipx-workbench', { projectId: m.project_id }); } }, t('workbench.title'))] });
+        { kind: 'zipx-refine', footer: [h(Btn, { key: 'wb', onClick: function () { openRightTab('zipx-studio', { projectId: m.project_id }); } }, t('workbench.title'))] });
     }
 
     function RepairListCard(props) {
@@ -752,7 +758,7 @@
       var counts = d.counts || {};
       var countText = Object.keys(counts).filter(function (k) { return counts[k]; }).map(function (k) { return k + ' ' + counts[k]; }).join(' · ');
       var footer = [
-        h(Btn, { key: 'wb', onClick: function () { openRightTab('zipx-workbench', { projectId: d.project_id, step: d.step }); } }, t('workbench.title')),
+        h(Btn, { key: 'wb', onClick: function () { openRightTab('zipx-studio', { projectId: d.project_id, step: d.step }); } }, t('workbench.title')),
       ];
       if (d.step && d.project_id) {
         footer.push(h(Btn, { key: 'st', onClick: function () { openStudioLink(d.project_id, d.step, 'record'); } }, t('result.openStudio')));
@@ -811,8 +817,12 @@
 
 
     var SPECIFIC_CARDS = {
-      zipx_project_state: StateCard,
-      zipx_project_overview: ProjectCard,
+      // 2026-12-11（D2）：overview 并入 state(detail="full")。同一个工具会返回两种卡：
+      // meta.kind === 'project_card' 走项目卡，否则走状态卡——按工具名分卡已经不够了。
+      zipx_project_state: function (props) {
+        var m = metaOf(props.block) || {};
+        return m.kind === 'project_card' ? ProjectCard(props) : StateCard(props);
+      },
       zipx_preview_action: DecisionCard,
       zipx_turn_receipt: TrailCard,
       zipx_progress: TrailCard,

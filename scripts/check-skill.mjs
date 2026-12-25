@@ -44,7 +44,9 @@ await lib.apply(ctx, { baseUrl: 'http://127.0.0.1:8000', token: 'test-token', la
 
 check(tools.length === EXPECTED_CORE_TOOLS, '默认 core 工具数应为 ' + EXPECTED_CORE_TOOLS + '，实际 ' + tools.length)
 check(CORE_TOOLS.every(n => tools.some(t => t.name === n)), 'core 工具缺项：' + CORE_TOOLS.filter(n => !tools.some(t => t.name === n)).join(','))
-check(EXPECTED_TOOLS === 57, 'full 工具面应为 57，实际 ' + EXPECTED_TOOLS)
+// 数量常量只在 tool-count.mjs 写一次（check-tools 已按构建产物核对绝对数）。这里只钉住
+// "full 档确实比 core 大一个量级"——防止有人把 core 当默认值顺手删掉旧工具。
+check(EXPECTED_TOOLS - EXPECTED_CORE_TOOLS >= 30, 'full 档应比 core 多出 ≥30 个工具，实际 ' + EXPECTED_TOOLS + '/' + EXPECTED_CORE_TOOLS)
 check(provider !== null, 'apply() 没有注册技能 provider（SKILL.md 仍只是随包躺着）')
 
 if (provider) {

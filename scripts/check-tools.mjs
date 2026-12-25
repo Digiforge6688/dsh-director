@@ -17,11 +17,12 @@ const problems = []
 
 if (tools.length !== EXPECTED_TOOLS) problems.push(`expected ${EXPECTED_TOOLS} tools, found ${tools.length}`)
 if (new Set(tools).size !== tools.length) problems.push('duplicate tool names: ' + tools.filter((t, i) => tools.indexOf(t) !== i).join(', '))
-if (EXPECTED_CORE_TOOLS < 12 || EXPECTED_CORE_TOOLS > 15) problems.push('core tool surface must be 12–15 primitives, got ' + EXPECTED_CORE_TOOLS)
+// 12–18：既要"少而准"，也要覆盖一个完整闭环（读事实/预检/推进/改/观察/产物/写回/单镜/停止）。
+if (EXPECTED_CORE_TOOLS < 12 || EXPECTED_CORE_TOOLS > 18) problems.push('core tool surface must be 12–18 primitives, got ' + EXPECTED_CORE_TOOLS)
 for (const required of CORE_TOOLS) {
   if (!tools.includes(required)) problems.push('core tool missing from source: ' + required)
 }
-for (const required of ['zipx_project_state', 'zipx_preview_action', 'zipx_confirm_step', 'zipx_watch_step', 'zipx_abort', 'zipx_list_projects', 'zipx_bind_project', 'zipx_project_overview', 'zipx_artifacts', 'zipx_delivery', 'zipx_cost', 'zipx_repair_action', 'zipx_connect', 'zipx_events', 'zipx_dispatch', 'zipx_update_project_input', 'zipx_step_result', 'zipx_unbind_project', 'zipx_update_project', 'zipx_creator_kb', 'zipx_collab', 'zipx_task_expert', 'zipx_refine_targets', 'zipx_repair_list', 'zipx_spec', 'zipx_brief', 'zipx_write', 'zipx_review', 'zipx_ready', 'zipx_plan', 'zipx_approve', 'zipx_run', 'zipx_render', 'zipx_compare']) {
+for (const required of ['zipx_project_state', 'zipx_preview_action', 'zipx_confirm_step', 'zipx_watch_step', 'zipx_abort', 'zipx_list_projects', 'zipx_bind_project', 'zipx_artifacts', 'zipx_delivery', 'zipx_cost', 'zipx_repair_action', 'zipx_connect', 'zipx_events', 'zipx_dispatch', 'zipx_update_project_input', 'zipx_step_result', 'zipx_unbind_project', 'zipx_update_project', 'zipx_creator_kb', 'zipx_collab', 'zipx_task_expert', 'zipx_refine_targets', 'zipx_repair_list', 'zipx_spec', 'zipx_brief', 'zipx_write', 'zipx_review', 'zipx_ready', 'zipx_plan', 'zipx_approve', 'zipx_run', 'zipx_render', 'zipx_compare']) {
   if (!tools.includes(required)) problems.push(`missing required tool ${required}`)
 }
 if (!built.includes('systemPrompt.section')) problems.push('system prompt section missing (discoverability)')

@@ -9,6 +9,21 @@
         RUNTIME.lastSessionId = sid;
         void loadSession(sid);
       }, [sid]);
+      // 2026-12-04：母项目绑定后，真正在跑的是某一集（《坐井观天》第1集 keyframes）。
+      // 只显示母项目 current=episodes 等于「右侧栏没有创作过程」；这里按 current_scope
+      // 打开右栏工作台并落到那一集/那一步。每个 project+scope+step 只自动开一次，
+      // 用户关掉后不抢焦点。
+      useEffect(function () {
+        if (!store.projectId || !store.state) return;
+        var sc = store.state.current_scope || {};
+        var scStep = String(sc.current_step || '');
+        if (sc.kind !== 'episode' || !sc.project_id) return;
+        if (EPISODE_STEPS.indexOf(scStep) < 0) return;
+        var key = String(store.projectId) + '|' + String(sc.project_id) + '|' + scStep;
+        if (RUNTIME.autoWorkbenchKey === key) return;
+        var opened = openRightTab('zipx-studio', { projectId: String(sc.project_id), step: scStep });
+        if (opened) RUNTIME.autoWorkbenchKey = key;
+      }, [store.projectId, store.state]);
       if (!store.projectId || !store.state) return null;
       var current = store.state.current || {};
       var gate = store.state.gates ? store.state.gates.overall : 'unchecked';

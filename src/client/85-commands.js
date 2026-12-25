@@ -21,10 +21,7 @@
         }
         add('zipx', 'command.zipx', 'command.zipxDesc', function () { openLibrary(); });
         add('zipx-status', 'command.status', 'command.statusDesc', function () {
-          if (!openRightTab('zipx-workbench', {})) openLibrary();
-        });
-        add('zipx-doctor', 'command.doctor', 'command.doctorDesc', function () {
-          if (!openRightTab('zipx-workbench', { view: 'doctor' })) openLibrary();
+          if (!openRightTab('zipx-studio', {})) openLibrary();
         });
         // 一条命令一个入口，全部复用已有动作（不新造界面）：新建走创建向导，其余开右栏 tab。
         add('zipx-new', 'command.new', 'command.newDesc', function () {
@@ -42,7 +39,7 @@
         // 方案 §6.5 的 / 命令：每条只是把一句人话投进 composer，不新造写路径。
         // 付费（/next、/redo）也只说"先预检/先报价"，真正的执行仍走决定卡。
         add('state', 'command.state', 'command.stateDesc', function () {
-          if (!openRightTab('zipx-workbench', {})) openLibrary();
+          if (!openRightTab('zipx-studio', {})) openLibrary();
         });
         add('review', 'command.review', 'command.reviewDesc', function () {
           sendToDirector(null, t('command.reviewAsk'));

@@ -123,31 +123,14 @@ check('settings section', render(components, 'settings.section').text.includes('
 
 const cards = components.filter(c => c.def.name === 'tool.call.toolview')
 check(EXPECTED_TOOLS + ' keyed tool cards', cards.length === EXPECTED_TOOLS, cards.length)
-const WB_TEXT = render(components, 'sidebar.right.pane.tab', 'dsh-director/workbench').text
-check('workbench tab body', WB_TEXT.includes('还没有绑定项目'), WB_TEXT.slice(0, 200))
-// R4 §6.4：右栏只暴露 3 个 tab —— 导演台 / 资产 / 交付；thin 与 full 同一套。
+// 2026-12-04：右栏只保留一个展示前端（Studio）+ 资产/交付工具；旧摘要 WorkbenchTab 已删除。
 const RIGHT_TABS = components.filter(c => c.def.name === 'sidebar.right.pane.tab').map(c => c.def.key)
-check('right sidebar exposes exactly three tabs',
-  RIGHT_TABS.length === 3 && RIGHT_TABS.join(',') === 'dsh-director/workbench,dsh-director/assets,dsh-director/delivery',
+check('right sidebar exposes Studio + assets + delivery',
+  RIGHT_TABS.length === 3 && RIGHT_TABS.join(',') === 'dsh-director/studio,dsh-director/assets,dsh-director/delivery',
   RIGHT_TABS.join(','))
 const FULL_RIGHT = load('?zipx_shell=full').components.filter(c => c.def.name === 'sidebar.right.pane.tab').map(c => c.def.key)
 check('full shell registers the same three tabs', FULL_RIGHT.length === 3 && FULL_RIGHT.join(',') === RIGHT_TABS.join(','), FULL_RIGHT.join(','))
-check('legacy tabs are no longer registered', !RIGHT_TABS.some(k => /artifact|studio|knowledge|review|settings/.test(k)), RIGHT_TABS.join(','))
-// 导演台必须包含：14 步状态列表（点 + 右对齐事实）、本步产物、待决定 1 条、最近 3 条、制作单。
-check('workbench is the director console',
-  code.includes('workbench.stepsTitle') && code.includes('workbench.artifactTitle')
-  && code.includes('workbench.decisionTitle') && code.includes('workbench.recentTitle')
-  && code.includes('workbench.record'))
-check('workbench reads the production-state overview', code.includes("'/overview'") && code.includes('rootEpisodes') && code.includes('reloadTick'))
-check('workbench step facts are 章/场/镜/帧/条/秒',
-  code.includes('STAGE_FACT_UNITS')
-  && ['unit.chapters', 'unit.scenes', 'unit.shots', 'unit.frames', 'unit.videos', 'unit.seconds'].every(k => code.includes(k)))
-check('workbench can scope to an episode sub-project',
-  code.includes('rootEpisodes') && code.includes('scopeId') && code.includes('workbench.episode'))
-// 2026-11-22：绑定行存在但属于另一个 ZipX 账号时，不能再显示"未绑定项目"——那是
-// 不同的原因、不同的恢复方式（重新配对 vs 绑定项目）。
-check('other-account binding is explained, not hidden',
-  code.includes('other_account') && code.includes('workbench.otherAccount'))
+check('legacy/workbench tabs are no longer registered', !RIGHT_TABS.some(k => /artifact|workbench|knowledge|review|settings/.test(k)), RIGHT_TABS.join(','))
 check('settings nav is named after the plugin',
   DICTS.zipx.zh['settings.nav'] === 'DSH导演' && DICTS.zipx.en['settings.nav'] === 'DSH Director',
   DICTS.zipx.zh['settings.nav'])
@@ -169,9 +152,10 @@ check('repair buttons write back instead of asking the model',
 // （confirm:true + idempotency_key）。没有 window.confirm，也不直连步骤端点。
 check('paid actions never use window.confirm or legacy step endpoints',
   !code.includes('window.confirm(ask)') && !code.includes("'/steps/'"))
-check('paid actions go preview -> dispatch with an idempotency key',
-  code.includes("'/preview'") && code.includes("'/dispatch'")
-  && code.includes('idempotency_key') && code.includes('confirm: true'))
+// 2026-12-04：旧工作台删除后，右栏不再有第二个付费执行入口；
+// 付费只经决定卡（发一句话）或 Studio 前端自己的确认，不再直连 /dispatch。
+check('sidebar has no second paid dispatch (paid goes through decision card / Studio)',
+  !code.includes("'/dispatch'") && !code.includes('confirm: true'))
 check('decision card keeps the quote kind and the honest states',
   code.includes('card.decision.quotePrecheck') && code.includes('card.decision.quoteUnknown')
   && code.includes('card.decision.canStop') && code.includes('card.decision.confirm'))
@@ -197,11 +181,9 @@ check('library header offers connection settings', MAIN_TEXT.includes('连接设
 // 2026-11-23：项目详情里点一步，以前只换了个高亮，右侧栏什么都不出来（业主：
 // "点击进去每个工作流都没有看到产物"）。现在点一步必须真的把工作台开在这一步上；
 // 而分镜/关键帧只存在于剧集子项目，工作台必须能自动/明确地切到那一层。
-check('project detail step opens that step in the workbench',
-  code.includes("openRightTab('zipx-workbench', { projectId: projectId, step: id })"),
+check('project detail step opens that step in the Studio',
+  code.includes("openRightTab('zipx-studio', { projectId: projectId, step: id })"),
   '')
-check('workbench routes a parent step to the episode that owns it',
-  code.includes('rootEpisodes') && code.includes('scopeId[1]') && code.includes('workbench.episode'))
 const legacy = load('?zipx_shell=legacy')
 check('legacy shell still boots', render(legacy.components, 'main', 'zipx').text.includes('Studio（legacy）'), render(legacy.components, 'main', 'zipx').text.slice(0, 160))
 
@@ -245,8 +227,8 @@ function cardText(key, meta) {
 }
 const STATE_TEXT = cardText('zipx_project_state', sampleState)
 check('state card', STATE_TEXT.includes('项目状态') && STATE_TEXT.includes('夜航灯塔'), STATE_TEXT.slice(0, 200))
-// C：overview 与 bind 之后都落成项目卡（不是通用 JSON）。
-const PROJECT_TEXT = cardText('zipx_project_overview', sampleOverview)
+// C：state(detail="full") 与 bind 之后都落成项目卡（不是通用 JSON）。
+const PROJECT_TEXT = cardText('zipx_project_state', sampleOverview)
 check('project card: poster/title/form/episodes/stages/budget/next',
   PROJECT_TEXT.includes('夜航灯塔') && PROJECT_TEXT.includes('剧集') && PROJECT_TEXT.includes('1 集')
   && PROJECT_TEXT.includes('预算') && PROJECT_TEXT.includes('120') && PROJECT_TEXT.includes('分镜设计')
@@ -317,6 +299,8 @@ const ASSET_TEXT2 = render(components, 'sidebar.right.pane.tab', 'dsh-director/a
 // 导出链接要带 projectId 才渲染（空状态没有项目）；这里钉住实现里真的拼了导出端点。
 check('assets tab exports a zip', ASSET_TEXT2.includes('资产库') && code.includes("'/export?scope=final'") && code.includes("'/export?scope=all'"), ASSET_TEXT2.slice(0, 200))
 check('media proxy route used', code.includes('/zipx-media'), '')
+check('sidebar Studio tab embeds the plugin front end',
+  code.includes('zipx-studio') && code.includes('StudioTab') && code.includes("openRightTab('zipx-studio'"), '')
 check('header action slot', code.includes('conversation.session.header.actions'), '')
 check('composer dock slot', code.includes('conversation.composer.dock'), '')
 check('right tab slot', code.includes('sidebar.right.pane.tab'), '')
@@ -338,4 +322,4 @@ if (failures > 0) {
   console.error('[zipx] panel check failed: ' + failures)
   process.exit(1)
 }
-console.log('[zipx] panel check ok: chip + cards + workbench + settings')
+console.log('[zipx] panel check ok: chip + cards + studio + settings')

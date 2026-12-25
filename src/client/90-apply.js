@@ -3,7 +3,7 @@
       'zipx_abort', 'zipx_advance_preflight', 'zipx_artifacts', 'zipx_bind_project', 'zipx_chat', 'zipx_confirm_step',
       'zipx_connect', 'zipx_cost', 'zipx_create_project', 'zipx_delivery', 'zipx_dispatch', 'zipx_events',
       'zipx_get_blueprint', 'zipx_get_locks', 'zipx_list_episodes', 'zipx_list_projects', 'zipx_preview_action',
-      'zipx_progress', 'zipx_project_overview', 'zipx_project_state', 'zipx_read_asset', 'zipx_regenerate_item',
+      'zipx_progress', 'zipx_project_state', 'zipx_read_asset', 'zipx_regenerate_item',
       // 2026-11-21：这两张卡早就写好了（SPECIFIC_CARDS），但没登记进 toolview ⇒ 运行时一直
       // 落到 GenericCard。工具数一致性门禁（check-panel）把它抓出来了。
       'zipx_refine_targets', 'zipx_repair_list',
@@ -92,18 +92,16 @@
         label: function () { return t('settings.nav'); },
       }, SettingsSection);
 
-      // Right-side workbench tabs: **only three**, in both shells (R4 §6.4).
-      // 导演台 / 资产 / 交付 取代了原来的 thin 3 + full 8。未注册的 tab 组件
-      // （ArtifactTab / KnowledgeTab / ReviewTab / LegacyStudioTab / SettingsTab）
-      // 代码保留，但不再挂到右栏；知识库与连接设置仍在全局设置那一页里。
-      // The seat keys on the tab type's registration id, not on the openTab kind.
-      slot(ctx, 'sidebar.right.pane.tab', { name: 'sidebar.right.pane.tab', key: 'dsh-director/workbench', locale: NS }, WorkbenchTab);
+      // 2026-12-04：右栏只保留**一个展示前端**（Studio）+ 资产/交付工具 tab。
+      // 旧摘要 WorkbenchTab 已删除，避免两套导演台；Studio 用 embed 凭证 iframe
+      // 嵌入同一套插件前端，系统更新即同步。
+      slot(ctx, 'sidebar.right.pane.tab', { name: 'sidebar.right.pane.tab', key: 'dsh-director/studio', locale: NS }, StudioTab);
       slot(ctx, 'sidebar.right.pane.tab', { name: 'sidebar.right.pane.tab', key: 'dsh-director/assets', locale: NS }, AssetsTab);
       slot(ctx, 'sidebar.right.pane.tab', { name: 'sidebar.right.pane.tab', key: 'dsh-director/delivery', locale: NS }, DeliveryTab);
       if (typeof ctx.inject === 'function') ctx.inject(['sidebarRightTabs'], function (scope) {
         var tabs = scope.sidebarRightTabs;
         var defs = [
-          { id: 'dsh-director/workbench', kind: 'zipx-workbench', title: 'workbench.tabTitle', guide: [{ id: 'open', order: 10, title: 'workbench.open', description: 'panel.hint' }] },
+          { id: 'dsh-director/studio', kind: 'zipx-studio', title: 'studio.tabTitle', guide: [{ id: 'open', order: 5, title: 'studio.open', description: 'studio.hint' }] },
           { id: 'dsh-director/assets', kind: 'zipx-assets', title: 'assets.title' },
           { id: 'dsh-director/delivery', kind: 'zipx-delivery', title: 'deliveryTab.title' },
         ];

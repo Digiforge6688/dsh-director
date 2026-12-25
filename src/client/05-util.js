@@ -349,7 +349,7 @@
       if (REVIEW_TIMER) clearTimeout(REVIEW_TIMER);
       REVIEW_TIMER = setTimeout(function () {
         REVIEW_TIMER = null;
-        openRightTab('zipx-workbench', { projectId: String(projectId), step: String(step) });
+        openRightTab('zipx-studio', { projectId: String(projectId), step: String(step) });
       }, 350);
       return true;
     }
